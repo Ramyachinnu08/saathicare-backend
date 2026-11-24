@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SathiCare Admin</title>
+  <link rel="stylesheet" href="admin.css">
+</head>
+<body>
+
+  <!-- Login -->
+  <section id="login" class="login hidden">
+    <form id="loginForm" class="login-card" autocomplete="off">
+      <div class="brand big"><span class="logo">S</span> SathiCare <em>Admin</em></div>
+      <p class="muted">Sign in with your admin mobile number.</p>
+      <label for="phone">Mobile number</label>
+      <div class="phone-row"><span>+91</span><input id="phone" inputmode="numeric" maxlength="10" placeholder="10 digit number"></div>
+      <button type="button" id="sendOtp" class="btn ghost">Send OTP</button>
+      <label for="otp">OTP</label>
+      <input id="otp" inputmode="numeric" maxlength="6" placeholder="6 digit OTP">
+      <button type="submit" class="btn primary">Login</button>
+      <p id="loginMsg" class="msg"></p>
+    </form>
+  </section>
+
+  <!-- App -->
+  <div id="app" class="app hidden">
+    <aside class="sidebar">
+      <div class="brand"><span class="logo">S</span> SathiCare <em>Admin</em></div>
+      <nav id="nav"></nav>
+    </aside>
+    <div class="main">
+      <header class="topbar">
+        <button id="menuBtn" class="btn ghost small menu-btn" type="button">Menu</button>
+        <h1 id="pageTitle">Dashboard</h1>
+        <div class="spacer"></div>
+        <button id="refreshBtn" class="btn ghost small" type="button">Refresh</button>
+        <span id="who" class="who"></span>
+        <button id="logoutBtn" class="btn ghost small" type="button">Logout</button>
+      </header>
+      <main id="view" class="view"></main>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="admin_app.js"></script>
+</body>
+</html>

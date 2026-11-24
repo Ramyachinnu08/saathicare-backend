@@ -1,0 +1,108 @@
+export const userOut = (u) => ({
+  uid: u.id,
+  phone: u.phone,
+  name: u.name,
+  email: u.email ?? null,
+  role: u.role,
+  accountType: u.account_type ?? 'family_member',
+  aadhaarVerified: u.aadhaar_verified,
+  trustScore: u.trust_score,
+});
+
+export const patientOut = (p) => ({
+  id: p.id,
+  familyUid: p.family_id,
+  name: p.name,
+  age: p.age,
+  gender: p.gender,
+  condition: p.condition,
+  mobility: p.mobility,
+  allergies: p.allergies,
+  emergencyContact: p.emergency_contact,
+  photoUrl: p.photo_url,
+  phone: p.phone ?? '',
+  notes: p.notes ?? '',
+  language: p.language ?? 'Telugu',
+});
+
+export const hospitalOut = (h) => ({
+  id: h.id,
+  name: h.name,
+  address: `${h.address}, ${h.city}`,
+  city: h.city,
+  lat: h.lat,
+  lng: h.lng,
+  partnered: h.partnered,
+});
+
+export const stepOut = (s) => ({
+  key: s.step_key,
+  label: s.label,
+  done: s.done,
+  time: s.done_at,
+  photoUrl: s.photo_url,
+  note: s.note,
+});
+
+export const bookingOut = (b, steps = []) => ({
+  id: b.id,
+  code: b.code,
+  familyUid: b.family_id,
+  patientId: b.patient_id,
+  patientName: b.patient_name ?? '',
+  hospitalId: b.hospital_id,
+  hospitalName: b.hospital_name ?? '',
+  attendantUid: b.attendant_id,
+  attendantName: b.attendant_name ?? null,
+  attendantPhone: b.attendant_phone ?? null,
+  serviceType: b.service_type,
+  services: Array.isArray(b.services) ? b.services : [],
+  department: b.department,
+  appointmentTime: b.appointment_time,
+  pickupTime: b.pickup_time,
+  pickupAddress: b.pickup_address,
+  returnAddress: b.return_address,
+  landmark: b.landmark ?? null,
+  instructions: b.instructions ?? null,
+  pickupLat: b.pickup_lat,
+  pickupLng: b.pickup_lng,
+  proofUrl: b.proof_url,
+  identityUrl: b.identity_url,
+  status: b.status,
+  amount: b.amount,
+  advanceAmount: b.advance_amount,
+  paymentStatus: b.payment_status,
+  callbackConfirmed: b.callback_confirmed,
+  pickupPhotoUrl: b.pickup_photo_url,
+  attendantLat: b.attendant_lat,
+  attendantLng: b.attendant_lng,
+  rating: b.rating,
+  serviceStartedAt: b.service_started_at ?? null,
+  createdAt: b.created_at,
+  steps: steps.map(stepOut),
+});
+
+export const incidentOut = (i) => ({
+  id: i.id,
+  bookingId: i.booking_id,
+  familyUid: i.family_id,
+  type: i.type,
+  status: i.status,
+  note: i.note,
+  lat: i.lat,
+  lng: i.lng,
+  createdAt: i.created_at,
+  patientName: i.patient_name ?? null,
+  attendantName: i.attendant_name ?? null,
+  familyPhone: i.family_phone ?? null,
+});
+
+export const DEFAULT_STEPS = [
+  ['pickup', 'Patient Picked Up'],
+  ['registration', 'Registration'],
+  ['consultation', 'Consultation'],
+  ['scan_or_test', 'Tests / Scans'],
+  ['pharmacy', 'Pharmacy'],
+  ['billing', 'Billing'],
+  ['drop_home', 'Dropped Home'],
+];
