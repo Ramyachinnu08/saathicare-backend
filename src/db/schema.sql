@@ -241,3 +241,18 @@ CREATE TABLE IF NOT EXISTS admin_audit (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit(created_at DESC);
+
+-- ===== Admin panel part 3: settings (service on/off) + service areas =====
+CREATE TABLE IF NOT EXISTS app_settings (
+  key        VARCHAR(40) PRIMARY KEY,
+  value      JSONB NOT NULL DEFAULT '{}',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS service_areas (
+  id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  city       VARCHAR(60) NOT NULL,
+  area       VARCHAR(80) NOT NULL,
+  pincodes   TEXT NOT NULL DEFAULT '',
+  active     BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);

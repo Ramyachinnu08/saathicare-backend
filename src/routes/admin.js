@@ -598,14 +598,306 @@ admin.post('/incidents/:id', wrap(async (req, res) => {
   res.json({ incident: incidentOut(rows[0]) });
 }));
 
-admin.post('/hospitals', wrap(async (req, res) => {
-  const h = z.object({ name: z.string(), address: z.string(), city: z.string(), lat: z.number(), lng: z.number(), partnered: z.boolean().default(false), contact: z.string().optional() }).parse(req.body);
-  const { rows } = await q(`INSERT INTO hospitals (name,address,city,lat,lng,partnered,contact) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`, [h.name, h.address, h.city, h.lat, h.lng, h.partnered, h.contact ?? null]);
-  res.status(201).json({ hospital: hospitalOut(rows[0]) });
-}));
-
 admin.get('/users', wrap(async (req, res) => {
   const role = req.query.role?.toString();
   const { rows } = await q(`SELECT * FROM users WHERE ($1::text IS NULL OR role=$1) ORDER BY created_at DESC LIMIT 500`, [role ?? null]);
   res.json({ users: rows.map(userOut) });
+}));
+
+
+// =============================================================================================
+// PART 3: hospitals, services, documents, membership, service areas
+// =============================================================================================
+
+// ---------- hospitals ----------
+
+const adminHospitalOut = (h) => ({
+  id: h.id, name: h.name, address: h.address, city: h.city, lat: h.lat, lng: h.lng,
+  partnered: h.partnered, contact: h.contact ?? null, active: h.active,
+  bookingCount: h.booking_count ?? 0, completedCount: h.completed_count ?? 0,
+});
+const HOSPITAL_SELECT = `
+  SELECT h.*,
+         (SELECT COUNT(*) FROM bookings b WHERE b.hospital_id=h.id)::int AS booking_count,
+         (SELECT COUNT(*) FROM bookings b WHERE b.hospital_id=h.id AND b.status IN ('completed','rated'))::int AS completed_count
+    FROM hospitals h`;
+const hospitalFields = {
+  name: z.string().trim().min(2).max(120), address: z.string().trim().min(3).max(300), city: z.string().trim().min(2).max(60),
+  lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180),
+  partnered: z.boolean(), contact: z.string().trim().max(16).nullable(), active: z.boolean(),
+};
+
+// GET /api/admin/hospitals?q=&filter=all|active|inactive|partnered
+admin.get('/hospitals', wrap(async (req, res) => {
+  const search = (req.query.q ?? '').toString().trim();
+  const filter = (req.query.filter ?? 'all').toString();
+  const { rows } = await q(
+    `${HOSPITAL_SELECT}
+      WHERE ($1 = '' OR h.name ILIKE '%'||$1||'%' OR h.address ILIKE '%'||$1||'%' OR h.city ILIKE '%'||$1||'%')
+        AND ($2 = 'all' OR ($2 = 'active' AND h.active) OR ($2 = 'inactive' AND NOT h.active) OR ($2 = 'partnered' AND h.partnered))
+      ORDER BY h.active DESC, h.city, h.name LIMIT 500`,
+    [search, filter],
+  );
+  const { rows: t } = await q(`SELECT COUNT(*)::int AS total, COUNT(*) FILTER (WHERE active)::int AS active,
+    COUNT(*) FILTER (WHERE partnered AND active)::int AS partnered, COUNT(DISTINCT city) FILTER (WHERE active)::int AS cities FROM hospitals`);
+  res.json({ hospitals: rows.map(adminHospitalOut), summary: t[0] });
+}));
+
+// POST /api/admin/hospitals  { name, address, city, lat, lng, partnered?, contact? }
+admin.post('/hospitals', wrap(async (req, res) => {
+  const h = z.object({ ...hospitalFields, partnered: hospitalFields.partnered.default(false), contact: hospitalFields.contact.optional(), active: hospitalFields.active.default(true) }).parse(req.body);
+  const { rows: dup } = await q('SELECT id FROM hospitals WHERE LOWER(name)=LOWER($1) AND LOWER(city)=LOWER($2)', [h.name, h.city]);
+  if (dup[0]) throw new ApiError(409, 'EXISTS', 'A hospital with this name is already in this city');
+  const row = await tx(async (c) => {
+    const { rows } = await c.query(`INSERT INTO hospitals (name,address,city,lat,lng,partnered,contact,active) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
+      [h.name, h.address, h.city, h.lat, h.lng, h.partnered, h.contact || null, h.active]);
+    await audit(c, req.user.id, 'hospital_add', rows[0].id, { name: h.name, city: h.city });
+    return rows[0];
+  });
+  res.status(201).json({ hospital: adminHospitalOut(row) });
+}));
+
+// PATCH /api/admin/hospitals/:id  any of { name, address, city, lat, lng, partnered, contact, active }
+// Hospitals are never deleted (old bookings point to them). Set active=false to hide one from the patient app.
+admin.patch('/hospitals/:id', wrap(async (req, res) => {
+  const h = z.object(hospitalFields).partial().parse(req.body);
+  const row = await tx(async (c) => {
+    const { rows } = await c.query(
+      `UPDATE hospitals SET name=COALESCE($2,name), address=COALESCE($3,address), city=COALESCE($4,city), lat=COALESCE($5,lat), lng=COALESCE($6,lng),
+              partnered=COALESCE($7,partnered), contact=CASE WHEN $8::boolean THEN $9 ELSE contact END, active=COALESCE($10,active)
+        WHERE id=$1 RETURNING *`,
+      [req.params.id, h.name ?? null, h.address ?? null, h.city ?? null, h.lat ?? null, h.lng ?? null, h.partnered ?? null,
+       h.contact !== undefined, h.contact || null, h.active ?? null],
+    );
+    if (!rows[0]) throw notFound('Hospital');
+    await audit(c, req.user.id, 'hospital_edit', req.params.id, h);
+    return rows[0];
+  });
+  res.json({ hospital: adminHospitalOut(row) });
+}));
+
+// ---------- services ----------
+
+const SERVICE_INFO = {
+  hospitalCompanion: ['Full Hospital Visit', 'Pickup from home, help at every step in the hospital, and drop back home.'],
+  pickupDrop: ['Pickup & Drop Only', 'Safe travel from home to the hospital and back.'],
+  hospitalWait: ['Hospital Assistance Only', 'A partner stays with the patient inside the hospital.'],
+};
+const serviceSettings = async () => {
+  const { rows } = await q(`SELECT value FROM app_settings WHERE key='services'`);
+  return rows[0]?.value && typeof rows[0].value === 'object' ? rows[0].value : {};
+};
+
+// GET /api/admin/services -> the three services with price, on/off switch and booking numbers
+admin.get('/services', wrap(async (_req, res) => {
+  const set = await serviceSettings();
+  const { rows } = await q(`
+    SELECT b.service_type,
+           COUNT(*)::int AS total,
+           COUNT(*) FILTER (WHERE b.status IN ('completed','rated'))::int AS completed,
+           COUNT(*) FILTER (WHERE b.status IN ('cancelled','noShow'))::int AS cancelled,
+           COALESCE(SUM((SELECT COALESCE(SUM(p.amount),0) FROM payments p WHERE p.booking_id=b.id AND p.status='success' AND p.kind IN ('advance','balance'))),0)::int AS collected
+      FROM bookings b GROUP BY b.service_type`);
+  const services = Object.keys(SERVICE_INFO).map((key) => {
+    const r = rows.find((x) => x.service_type === key) ?? {};
+    const price = env.PRICES[key];
+    return {
+      key, name: SERVICE_INFO[key][0], description: SERVICE_INFO[key][1], price,
+      advance: Math.round(price * env.ADVANCE_RATIO), partnerEarning: Math.round(price * env.ATTENDANT_SHARE),
+      enabled: set[key]?.enabled !== false,
+      total: r.total ?? 0, completed: r.completed ?? 0, cancelled: r.cancelled ?? 0, collected: r.collected ?? 0,
+    };
+  });
+  res.json({ services, advancePercent: Math.round(env.ADVANCE_RATIO * 100), partnerSharePercent: Math.round(env.ATTENDANT_SHARE * 100) });
+}));
+
+// POST /api/admin/services/:key  { enabled }  -> switched-off services cannot be booked
+admin.post('/services/:key', wrap(async (req, res) => {
+  const { enabled } = z.object({ enabled: z.boolean() }).parse(req.body);
+  if (!SERVICE_INFO[req.params.key]) throw notFound('Service');
+  await tx(async (c) => {
+    const { rows } = await c.query(`SELECT value FROM app_settings WHERE key='services' FOR UPDATE`);
+    const v = rows[0]?.value && typeof rows[0].value === 'object' ? rows[0].value : {};
+    v[req.params.key] = { ...(v[req.params.key] ?? {}), enabled };
+    if (!Object.keys(SERVICE_INFO).some((k) => v[k]?.enabled !== false)) throw new ApiError(400, 'LAST_SERVICE', 'At least one service must stay switched on');
+    await c.query(`INSERT INTO app_settings (key, value, updated_at) VALUES ('services',$1,NOW())
+                   ON CONFLICT (key) DO UPDATE SET value=$1, updated_at=NOW()`, [JSON.stringify(v)]);
+    await audit(c, req.user.id, enabled ? 'service_on' : 'service_off', req.params.key, {});
+  });
+  res.json({ ok: true, enabled });
+}));
+
+// ---------- documents ----------
+
+const DOC_CATEGORIES = ['appointment', 'prescription', 'lab', 'scan', 'billing', 'hospital', 'other'];
+
+// GET /api/admin/documents?category=&q=
+admin.get('/documents', wrap(async (req, res) => {
+  const category = DOC_CATEGORIES.includes(req.query.category?.toString()) ? req.query.category.toString() : null;
+  const search = (req.query.q ?? '').toString().trim();
+  const { rows } = await q(
+    `SELECT d.*, u.name AS family_name, u.phone AS family_phone, p.name AS patient_name, b.code AS booking_code
+       FROM documents d JOIN users u ON u.id=d.family_id
+       LEFT JOIN patients p ON p.id=d.patient_id LEFT JOIN bookings b ON b.id=d.booking_id
+      WHERE ($1::text IS NULL OR d.category=$1)
+        AND ($2 = '' OR d.title ILIKE '%'||$2||'%' OR d.subtype ILIKE '%'||$2||'%' OR u.name ILIKE '%'||$2||'%' OR u.phone ILIKE '%'||$2||'%'
+             OR COALESCE(p.name,'') ILIKE '%'||$2||'%' OR COALESCE(b.code,'') ILIKE '%'||$2||'%')
+      ORDER BY d.created_at DESC LIMIT 300`,
+    [category, search],
+  );
+  const { rows: counts } = await q('SELECT category, COUNT(*)::int AS count FROM documents GROUP BY category');
+  res.json({
+    documents: rows.map((d) => ({
+      id: d.id, title: d.title, category: d.category, subtype: d.subtype, url: d.url, createdAt: d.created_at,
+      familyUid: d.family_id, familyName: d.family_name, familyPhone: d.family_phone,
+      patientName: d.patient_name ?? null, bookingId: d.booking_id ?? null, bookingCode: d.booking_code ?? null,
+    })),
+    counts: Object.fromEntries(counts.map((c) => [c.category, c.count])),
+    total: counts.reduce((a, c) => a + c.count, 0),
+  });
+}));
+
+// DELETE /api/admin/documents/:id  { reason }  -> removes it from the customer's app as well
+admin.delete('/documents/:id', wrap(async (req, res) => {
+  const { reason } = z.object({ reason: z.string().trim().min(3).max(200) }).parse(req.body);
+  await tx(async (c) => {
+    const { rows } = await c.query('DELETE FROM documents WHERE id=$1 RETURNING family_id, title, category', [req.params.id]);
+    if (!rows[0]) throw notFound('Document');
+    await audit(c, req.user.id, 'document_delete', req.params.id, { reason, title: rows[0].title, category: rows[0].category, familyId: rows[0].family_id });
+  });
+  res.json({ ok: true });
+}));
+
+// ---------- membership ----------
+
+// Membership lives in user_data (key "membership") in the same shape the patient app uses:
+// { plan: ''|monthly|yearly, price, start, expiry, history: [{ plan, amount, via, date }] }
+const PLANS = { monthly: { label: 'Monthly', price: 199, days: 30, discount: 10 }, yearly: { label: 'Yearly', price: 1999, days: 365, discount: 15 } };
+const membershipOf = (value) => {
+  const v = value && typeof value === 'object' ? value : {};
+  const expiry = v.expiry ? new Date(v.expiry) : null;
+  const validExpiry = expiry && !Number.isNaN(expiry.getTime()) ? expiry : null;
+  const plan = typeof v.plan === 'string' ? v.plan : '';
+  const history = Array.isArray(v.history) ? v.history : [];
+  return {
+    plan, price: Number(v.price) || 0, start: v.start ?? null, expiry: validExpiry ? validExpiry.toISOString() : null, history,
+    active: plan !== '' && validExpiry !== null && validExpiry.getTime() > Date.now(),
+    paid: history.reduce((a, h) => a + (h.via === 'cancelled' || h.via === 'admin' ? 0 : Number(h.amount) || 0), 0),
+  };
+};
+
+// GET /api/admin/memberships?filter=all|active|expired&q=
+admin.get('/memberships', wrap(async (req, res) => {
+  const search = (req.query.q ?? '').toString().trim();
+  const filter = (req.query.filter ?? 'all').toString();
+  const { rows } = await q(
+    `SELECT u.id, u.name, u.phone, d.value, d.updated_at FROM user_data d JOIN users u ON u.id=d.user_id
+      WHERE d.key='membership' AND u.role='family' AND ($1 = '' OR u.name ILIKE '%'||$1||'%' OR u.phone ILIKE '%'||$1||'%')
+      ORDER BY d.updated_at DESC LIMIT 1000`,
+    [search],
+  );
+  const all = rows.map((r) => ({ uid: r.id, name: r.name, phone: r.phone, updatedAt: r.updated_at, ...membershipOf(r.value) }))
+    .filter((m) => m.plan !== '' || m.history.length);
+  const summary = {
+    activeMonthly: all.filter((m) => m.active && m.plan === 'monthly').length,
+    activeYearly: all.filter((m) => m.active && m.plan === 'yearly').length,
+    expired: all.filter((m) => !m.active).length,
+    collected: all.reduce((a, m) => a + m.paid, 0),
+    expiringSoon: all.filter((m) => m.active && new Date(m.expiry).getTime() - Date.now() < 7 * 864e5).length,
+  };
+  const members = all.filter((m) => filter === 'all' || (filter === 'active' ? m.active : !m.active))
+    .map((m) => ({ ...m, history: undefined, lastPurchase: m.history[0] ?? null }));
+  res.json({ members, summary, plans: PLANS });
+}));
+
+// POST /api/admin/users/:id/membership  { action: 'grant', plan, reason } | { action: 'extend', days, reason } | { action: 'cancel', reason }
+admin.post('/users/:id/membership', wrap(async (req, res) => {
+  const d = z.discriminatedUnion('action', [
+    z.object({ action: z.literal('grant'), plan: z.enum(['monthly', 'yearly']), reason: z.string().trim().min(3).max(200) }),
+    z.object({ action: z.literal('extend'), days: z.number().int().min(1).max(365), reason: z.string().trim().min(3).max(200) }),
+    z.object({ action: z.literal('cancel'), reason: z.string().trim().min(3).max(200) }),
+  ]).parse(req.body);
+  const { rows: u } = await q(`SELECT id FROM users WHERE id=$1 AND role='family'`, [req.params.id]);
+  if (!u[0]) throw notFound('Account');
+  const out = await tx(async (c) => {
+    const { rows } = await c.query(`SELECT value FROM user_data WHERE user_id=$1 AND key='membership' FOR UPDATE`, [req.params.id]);
+    const cur = membershipOf(rows[0]?.value);
+    const now = new Date();
+    const m = { plan: cur.plan, price: cur.price, start: cur.start, expiry: cur.expiry, history: cur.history };
+    if (d.action === 'grant') {
+      const base = cur.active && cur.plan === d.plan ? new Date(cur.expiry) : now;
+      m.plan = d.plan; m.price = PLANS[d.plan].price;
+      m.start = cur.active ? cur.start : now.toISOString();
+      m.expiry = new Date(base.getTime() + PLANS[d.plan].days * 864e5).toISOString();
+      m.history.unshift({ plan: d.plan, amount: 0, via: 'admin', date: now.toISOString(), note: d.reason });
+    } else if (d.action === 'extend') {
+      if (!cur.active) throw new ApiError(400, 'NOT_ACTIVE', 'This customer has no active membership. Give a plan instead.');
+      m.expiry = new Date(new Date(cur.expiry).getTime() + d.days * 864e5).toISOString();
+      m.history.unshift({ plan: cur.plan, amount: 0, via: 'admin', date: now.toISOString(), note: `Extended ${d.days} day(s): ${d.reason}` });
+    } else {
+      if (!cur.active) throw new ApiError(400, 'NOT_ACTIVE', 'This customer has no active membership');
+      m.history.unshift({ plan: cur.plan, amount: 0, via: 'cancelled', date: now.toISOString(), note: `By admin: ${d.reason}` });
+      m.plan = ''; m.expiry = null;
+    }
+    await c.query(`INSERT INTO user_data (user_id, key, value, updated_at) VALUES ($1,'membership',$2,NOW())
+                   ON CONFLICT (user_id, key) DO UPDATE SET value=$2, updated_at=NOW()`, [req.params.id, JSON.stringify(m)]);
+    await audit(c, req.user.id, 'membership_' + d.action, req.params.id, d);
+    return membershipOf(m);
+  });
+  res.json({ membership: out });
+}));
+
+// ---------- service areas ----------
+
+const areaOut = (a) => ({ id: a.id, city: a.city, area: a.area, pincodes: a.pincodes, active: a.active, createdAt: a.created_at });
+const pinList = z.string().trim().max(400).transform((s) => s.split(/[\s,]+/).filter(Boolean))
+  .refine((l) => l.every((p) => /^\d{6}$/.test(p)), 'Each PIN code must be 6 digits').transform((l) => [...new Set(l)].join(', '));
+
+// GET /api/admin/areas -> the list, plus where bookings actually come from
+admin.get('/areas', wrap(async (_req, res) => {
+  const { rows } = await q('SELECT * FROM service_areas ORDER BY active DESC, city, area');
+  const { rows: demand } = await q(`
+    SELECT h.city, COUNT(b.id)::int AS bookings, COUNT(b.id) FILTER (WHERE b.status IN ('completed','rated'))::int AS completed,
+           (SELECT COUNT(*) FROM hospitals h2 WHERE h2.city=h.city AND h2.active)::int AS hospitals
+      FROM hospitals h LEFT JOIN bookings b ON b.hospital_id=h.id
+     GROUP BY h.city ORDER BY bookings DESC, h.city`);
+  res.json({ areas: rows.map(areaOut), demand });
+}));
+
+// POST /api/admin/areas  { city, area, pincodes }
+admin.post('/areas', wrap(async (req, res) => {
+  const a = z.object({ city: z.string().trim().min(2).max(60), area: z.string().trim().min(2).max(80), pincodes: pinList.default('') }).parse(req.body);
+  const { rows: dup } = await q('SELECT id FROM service_areas WHERE LOWER(city)=LOWER($1) AND LOWER(area)=LOWER($2)', [a.city, a.area]);
+  if (dup[0]) throw new ApiError(409, 'EXISTS', 'This area is already in the list');
+  const row = await tx(async (c) => {
+    const { rows } = await c.query('INSERT INTO service_areas (city, area, pincodes) VALUES ($1,$2,$3) RETURNING *', [a.city, a.area, a.pincodes]);
+    await audit(c, req.user.id, 'area_add', rows[0].id, a);
+    return rows[0];
+  });
+  res.status(201).json({ area: areaOut(row) });
+}));
+
+// PATCH /api/admin/areas/:id  any of { city, area, pincodes, active }
+admin.patch('/areas/:id', wrap(async (req, res) => {
+  const a = z.object({ city: z.string().trim().min(2).max(60), area: z.string().trim().min(2).max(80), pincodes: pinList, active: z.boolean() }).partial().parse(req.body);
+  const row = await tx(async (c) => {
+    const { rows } = await c.query(
+      `UPDATE service_areas SET city=COALESCE($2,city), area=COALESCE($3,area), pincodes=COALESCE($4,pincodes), active=COALESCE($5,active) WHERE id=$1 RETURNING *`,
+      [req.params.id, a.city ?? null, a.area ?? null, a.pincodes ?? null, a.active ?? null],
+    );
+    if (!rows[0]) throw notFound('Area');
+    await audit(c, req.user.id, 'area_edit', req.params.id, a);
+    return rows[0];
+  });
+  res.json({ area: areaOut(row) });
+}));
+
+// DELETE /api/admin/areas/:id
+admin.delete('/areas/:id', wrap(async (req, res) => {
+  await tx(async (c) => {
+    const { rows } = await c.query('DELETE FROM service_areas WHERE id=$1 RETURNING city, area', [req.params.id]);
+    if (!rows[0]) throw notFound('Area');
+    await audit(c, req.user.id, 'area_delete', req.params.id, rows[0]);
+  });
+  res.json({ ok: true });
 }));

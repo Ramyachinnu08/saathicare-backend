@@ -1,4 +1,5 @@
-/* SathiCare Admin - Parts 1 and 2: login, dashboard, partners, bookings, assignment, patients, payments, wallet, emergency, live tracking */
+/* SathiCare Admin - Parts 1, 2 and 3: login, dashboard, partners, bookings, assignment, patients, payments, wallet, emergency,
+   live tracking, hospitals, services, documents, membership, service areas */
 (function () {
   'use strict';
 
@@ -160,11 +161,11 @@
   // ------------------------------------------------------------------ navigation
   var NAV = [
     ['dashboard', 'Dashboard', 1], ['patients', 'Patient Management', 1], ['partners', 'Partner Management', 1],
-    ['hospitals', 'Hospital Management', 3], ['services', 'Service Management', 3], ['bookings', 'Booking Management', 1],
-    ['assign', 'Partner Assignment', 1], ['live', 'Live Visit Tracking', 1], ['documents', 'Document Management', 3],
-    ['payments', 'Payment Management', 1], ['wallet', 'Wallet Management', 1], ['membership', 'Membership Management', 3],
+    ['hospitals', 'Hospital Management', 1], ['services', 'Service Management', 1], ['bookings', 'Booking Management', 1],
+    ['assign', 'Partner Assignment', 1], ['live', 'Live Visit Tracking', 1], ['documents', 'Document Management', 1],
+    ['payments', 'Payment Management', 1], ['wallet', 'Wallet Management', 1], ['membership', 'Membership Management', 1],
     ['emergency', 'Emergency Management', 1], ['notifications', 'Notification Management', 4], ['reviews', 'Reviews & Ratings', 4],
-    ['areas', 'Service Areas', 3], ['reports', 'Reports & Analytics', 4], ['support', 'Support Management', 4],
+    ['areas', 'Service Areas', 1], ['reports', 'Reports & Analytics', 4], ['support', 'Support Management', 4],
     ['roles', 'Admin Roles & Permissions', 4], ['settings', 'Settings', 4]
   ];
   function buildNav() {
@@ -206,6 +207,11 @@
       else if (page === 'wallet') { setActive('wallet', 'Wallet Management'); html = await walletPage(); }
       else if (page === 'emergency') { setActive('emergency', 'Emergency Management'); html = await emergencyPage(); }
       else if (page === 'live') { setActive('live', 'Live Visit Tracking'); html = await livePage(); }
+      else if (page === 'hospitals') { setActive('hospitals', 'Hospital Management'); html = await hospitalsPage(); }
+      else if (page === 'services') { setActive('services', 'Service Management'); html = await servicesPage(); }
+      else if (page === 'documents') { setActive('documents', 'Document Management'); html = await documentsPage(); }
+      else if (page === 'membership') { setActive('membership', 'Membership Management'); html = await membershipPage(); }
+      else if (page === 'areas') { setActive('areas', 'Service Areas'); html = await areasPage(); }
       else { html = soonPage(page); }
       if (my === routeToken) {
         view.innerHTML = html;
@@ -575,6 +581,18 @@
       '<button class="btn green small" data-act="wallet" data-id="' + f.uid + '" data-val="1">Add</button>' +
       '<button class="btn red small" data-act="wallet" data-id="' + f.uid + '" data-val="-1">Deduct</button></div>' +
       '<p class="muted" style="margin:8px 0 0">Every adjustment is recorded with your admin account and shown to the customer in their wallet history.</p></div></div>';
+    s += '<div class="panel"><h2>Membership</h2><dl class="kv"><dt>Current plan</dt><dd>' +
+      (mActive ? '<span class="pill green">' + esc(prettyKey(m.plan)) + '</span> valid until ' + day(m.expiry) : '<span class="pill">No active membership</span>') + '</dd></dl>' +
+      '<div class="actions" style="margin-top:12px"><input id="mReason" placeholder="Reason (required)" style="max-width:240px" aria-label="Reason">' +
+      (mActive
+        ? '<input id="mDays" inputmode="numeric" placeholder="Days" style="max-width:90px" aria-label="Days to add">' +
+          '<button class="btn green small" data-act="member" data-id="' + f.uid + '" data-val="extend">Add days</button>' +
+          '<button class="btn red small" data-act="member" data-id="' + f.uid + '" data-val="cancel">Cancel membership</button>'
+        : '<button class="btn green small" data-act="member" data-id="' + f.uid + '" data-val="monthly">Give Monthly (30 days)</button>' +
+          '<button class="btn green small" data-act="member" data-id="' + f.uid + '" data-val="yearly">Give Yearly (365 days)</button>') + '</div>' +
+      '<p class="muted" style="margin:8px 0 0">A plan given here is free for the customer. It is recorded with your admin account and shown in their membership history.</p>' +
+      ((m && m.history && m.history.length) ? '<div class="table-wrap" style="margin-top:10px"><table style="min-width:0"><thead><tr><th>When</th><th>Plan</th><th>How</th><th>Amount</th></tr></thead><tbody>' +
+        m.history.slice(0, 20).map(function (h) { return '<tr><td>' + dt(h.date) + '</td><td>' + esc(prettyKey(h.plan || '-')) + '</td><td>' + viaLabel(h.via) + (h.note ? '<div class="sub">' + esc(h.note) + '</div>' : '') + '</td><td>' + rs(h.amount) + '</td></tr>'; }).join('') + '</tbody></table></div>' : '') + '</div>';
     s += '<div class="panel"><h2>Patients and family members</h2>';
     if (!d.patients.length) s += '<div class="empty">No patients added.</div>';
     else {
@@ -703,6 +721,166 @@
     return s + '</div>';
   }
 
+
+  // =================================================================== PART 3
+  function viaLabel(v) {
+    if (v === 'cancelled') return '<span class="pill red">Cancelled</span>';
+    if (v === 'admin') return '<span class="pill blue">Given by admin</span>';
+    return '<span class="pill green">Paid</span> ' + esc(prettyKey(v || ''));
+  }
+
+  // ------------------------------------------------------------------ hospitals
+  var hospSearch = '', hospFilter = 'all', hospEdit = null, hospList = [];
+  function hospitalForm(h) {
+    var e = h || {};
+    return '<div class="panel"><h2>' + (h ? 'Edit hospital' : 'Add a hospital') + '</h2><div class="form-grid">' +
+      '<label>Hospital name<input id="hName" maxlength="120" value="' + esc(e.name || '') + '"></label>' +
+      '<label>City<input id="hCity" maxlength="60" value="' + esc(e.city || '') + '"></label>' +
+      '<label class="wide">Address (area and road)<input id="hAddress" maxlength="300" value="' + esc(e.address || '') + '"></label>' +
+      '<label>Location (latitude, longitude)<input id="hLoc" placeholder="12.9716, 77.5946" value="' + (h ? esc(e.lat + ', ' + e.lng) : '') + '"></label>' +
+      '<label>Contact number (optional)<input id="hContact" maxlength="16" value="' + esc(e.contact || '') + '"></label>' +
+      '<label class="check"><input type="checkbox" id="hPartnered"' + (e.partnered ? ' checked' : '') + '> Partner hospital (shown first to customers)</label></div>' +
+      '<p class="muted" style="margin:10px 0">To get the location: open Google Maps, right-click the hospital, and click the two numbers at the top of the menu to copy them. Paste them here.</p>' +
+      '<div class="actions"><button class="btn primary" data-act="hSave"' + (h ? ' data-id="' + h.id + '"' : '') + '>' + (h ? 'Save changes' : 'Add hospital') + '</button>' +
+      '<button class="btn ghost" data-act="hCancel">Cancel</button></div></div>';
+  }
+  async function hospitalsPage() {
+    var d = await api('/api/admin/hospitals?filter=' + hospFilter + '&q=' + encodeURIComponent(hospSearch));
+    hospList = d.hospitals;
+    var t = d.summary;
+    var s = '<div class="cards">' + card('Hospitals', t.total, '') + card('Shown in the app', t.active, 'c-green') + card('Partner hospitals', t.partnered, 'c-blue') + card('Cities', t.cities, 'c-purple') + '</div>';
+    var editing = null;
+    if (hospEdit && hospEdit !== 'new') hospList.forEach(function (h) { if (h.id === hospEdit) editing = h; });
+    if (hospEdit === 'new') s += hospitalForm(null);
+    else if (editing) s += hospitalForm(editing);
+    s += '<div class="toolbar" style="margin-top:14px"><input id="hSearch" placeholder="Search name, area or city" value="' + esc(hospSearch) + '">' +
+      '<select id="hFilter" aria-label="Filter hospitals">' + opt('all', 'All hospitals', hospFilter) + opt('active', 'Shown in the app', hospFilter) + opt('inactive', 'Hidden', hospFilter) + opt('partnered', 'Partner hospitals', hospFilter) + '</select>' +
+      '<button class="btn ghost" data-act="hSearch">Search</button><div class="spacer"></div>' +
+      (hospEdit ? '' : '<button class="btn primary" data-act="hNew">+ Add hospital</button>') + '</div><div class="panel">';
+    if (!hospList.length) return s + '<div class="empty">No hospitals found.</div></div>';
+    s += '<div class="table-wrap"><table><thead><tr><th>Hospital</th><th>City</th><th>Contact</th><th>Bookings</th><th>Status</th><th>Actions</th></tr></thead><tbody>' +
+      hospList.map(function (h) {
+        return '<tr><td><strong>' + esc(h.name) + '</strong>' + (h.partnered ? ' <span class="pill blue">Partner</span>' : '') + '<div class="sub">' + esc(h.address) + '</div></td>' +
+          '<td>' + esc(h.city) + '</td><td>' + esc(h.contact || '-') + '</td><td>' + h.bookingCount + '<div class="sub">' + h.completedCount + ' completed</div></td>' +
+          '<td>' + (h.active ? '<span class="pill green">Shown in app</span>' : '<span class="pill red">Hidden</span>') + '</td>' +
+          '<td><div class="actions"><button class="btn ghost small" data-act="hEdit" data-id="' + h.id + '">Edit</button>' +
+          '<a class="btn ghost small" target="_blank" rel="noopener" href="https://www.google.com/maps?q=' + encodeURIComponent(h.lat + ',' + h.lng) + '">Map</a>' +
+          (h.active ? '<button class="btn red small" data-act="hActive" data-id="' + h.id + '" data-val="0">Hide</button>'
+            : '<button class="btn green small" data-act="hActive" data-id="' + h.id + '" data-val="1">Show</button>') + '</div></td></tr>';
+      }).join('') + '</tbody></table></div>' +
+      '<p class="muted" style="margin:10px 0 0">A hidden hospital cannot be chosen for new bookings. Old bookings keep it. Hospitals are never deleted.</p>';
+    return s + '</div>';
+  }
+
+  // ------------------------------------------------------------------ services
+  async function servicesPage() {
+    var d = await api('/api/admin/services');
+    var total = 0, collected = 0;
+    d.services.forEach(function (x) { total += x.total; collected += x.collected; });
+    var s = '<div class="cards">' + card('Services', d.services.length, '') + card('Bookings', total, 'c-blue') + card('Money collected', rs(collected), 'c-green') +
+      card('Advance taken at booking', d.advancePercent + '%', 'c-orange') + card('Partner share', d.partnerSharePercent + '%', 'c-purple') + '</div>';
+    s += '<div class="panel"><div class="table-wrap"><table><thead><tr><th>Service</th><th>Price</th><th>Advance</th><th>Partner earns</th><th>Bookings</th><th>Collected</th><th>Status</th><th>Action</th></tr></thead><tbody>' +
+      d.services.map(function (x) {
+        return '<tr><td><strong>' + esc(x.name) + '</strong><div class="sub">' + esc(x.description) + '</div></td><td><strong>' + rs(x.price) + '</strong></td><td>' + rs(x.advance) + '</td><td>' + rs(x.partnerEarning) + '</td>' +
+          '<td>' + x.total + '<div class="sub">' + x.completed + ' completed, ' + x.cancelled + ' cancelled</div></td><td>' + rs(x.collected) + '</td>' +
+          '<td>' + (x.enabled ? '<span class="pill green">On</span>' : '<span class="pill red">Off</span>') + '</td>' +
+          '<td>' + (x.enabled ? '<button class="btn red small" data-act="svc" data-id="' + x.key + '" data-val="0">Switch off</button>'
+            : '<button class="btn green small" data-act="svc" data-id="' + x.key + '" data-val="1">Switch on</button>') + '</td></tr>';
+      }).join('') + '</tbody></table></div>' +
+      '<div class="note" style="margin-top:12px"><strong>Switch off</strong> stops new bookings of that service right away: the customer sees "This service is not available right now". ' +
+      'Bookings already made are not changed.<br><strong>Prices</strong> are shown here for reference. They are built into the patient app and the server, so changing a price needs an app update.</div></div>';
+    return s;
+  }
+
+  // ------------------------------------------------------------------ documents
+  var docSearch = '', docCat = '';
+  var DOCCAT = { appointment: 'Appointment', prescription: 'Prescription', lab: 'Lab report', scan: 'Scan', billing: 'Bill', hospital: 'Hospital paper', other: 'Other' };
+  async function documentsPage() {
+    var d = await api('/api/admin/documents?category=' + encodeURIComponent(docCat) + '&q=' + encodeURIComponent(docSearch));
+    var s = '<div class="cards">' + card('All documents', d.total, '');
+    Object.keys(DOCCAT).forEach(function (k) { if (d.counts[k]) s += card(DOCCAT[k], d.counts[k], 'c-blue'); });
+    s += '</div><div class="toolbar" style="margin-top:14px"><input id="dSearch" placeholder="Search title, customer, patient or booking ID" value="' + esc(docSearch) + '">' +
+      '<select id="dCat" aria-label="Document type">' + opt('', 'All types', docCat);
+    Object.keys(DOCCAT).forEach(function (k) { s += opt(k, DOCCAT[k], docCat); });
+    s += '</select><button class="btn ghost" data-act="dSearch">Search</button><span class="muted">' + d.documents.length + ' shown</span></div><div class="panel">';
+    if (!d.documents.length) return s + '<div class="empty">No documents found. Documents appear here when customers upload them in the app.</div></div>';
+    s += '<div class="table-wrap"><table><thead><tr><th>Document</th><th>Type</th><th>Customer</th><th>Patient</th><th>Booking</th><th>Uploaded</th><th>Actions</th></tr></thead><tbody>' +
+      d.documents.map(function (x) {
+        return '<tr><td><strong>' + esc(x.title) + '</strong>' + (x.subtype ? '<div class="sub">' + esc(x.subtype) + '</div>' : '') + '</td>' +
+          '<td><span class="pill blue">' + esc(DOCCAT[x.category] || x.category) + '</span></td>' +
+          '<td><a href="#family/' + x.familyUid + '">' + esc(x.familyName) + '</a><div class="sub">' + esc(x.familyPhone) + '</div></td>' +
+          '<td>' + esc(x.patientName || '-') + '</td><td>' + (x.bookingId ? '<a href="#booking/' + x.bookingId + '">' + esc(x.bookingCode) + '</a>' : '-') + '</td><td>' + dt(x.createdAt) + '</td>' +
+          '<td><div class="actions">' + (isUrl(x.url) ? '<a class="btn ghost small" target="_blank" rel="noopener" href="' + esc(x.url) + '">Open</a>' : '') +
+          '<button class="btn red small" data-act="docDel" data-id="' + x.id + '">Delete</button></div></td></tr>';
+      }).join('') + '</tbody></table></div>' +
+      '<p class="muted" style="margin:10px 0 0">These are private medical papers. Open one only when it is needed for a booking or a support request. Deleting removes it from the customer app too and cannot be undone.</p>';
+    return s + '</div>';
+  }
+
+  // ------------------------------------------------------------------ membership
+  var memSearch = '', memFilter = 'all';
+  async function membershipPage() {
+    var d = await api('/api/admin/memberships?filter=' + memFilter + '&q=' + encodeURIComponent(memSearch));
+    var t = d.summary;
+    var s = '<div class="cards">' + card('Active Monthly', t.activeMonthly, 'c-green') + card('Active Yearly', t.activeYearly, 'c-green') + card('Ending within 7 days', t.expiringSoon, 'c-orange') +
+      card('Expired or cancelled', t.expired, 'c-red') + card('Membership money collected', rs(t.collected), 'c-blue') + '</div>';
+    s += '<div class="panel"><h2>Plans</h2><div class="table-wrap"><table style="min-width:0"><thead><tr><th>Plan</th><th>Price</th><th>Valid for</th><th>Booking discount</th></tr></thead><tbody>' +
+      Object.keys(d.plans).map(function (k) { var p = d.plans[k]; return '<tr><td><strong>' + esc(p.label) + '</strong></td><td>' + rs(p.price) + '</td><td>' + p.days + ' days</td><td>' + p.discount + '%</td></tr>'; }).join('') +
+      '</tbody></table></div><p class="muted" style="margin:10px 0 0">Plan prices and discounts are built into the patient app, so changing them needs an app update.</p></div>';
+    s += '<div class="toolbar" style="margin-top:14px"><input id="mSearch" placeholder="Search name or mobile" value="' + esc(memSearch) + '">' +
+      '<select id="mFilter" aria-label="Filter members">' + opt('all', 'All members', memFilter) + opt('active', 'Active', memFilter) + opt('expired', 'Expired or cancelled', memFilter) + '</select>' +
+      '<button class="btn ghost" data-act="mSearch">Search</button><span class="muted">' + d.members.length + ' member(s)</span></div><div class="panel">';
+    if (!d.members.length) return s + '<div class="empty">No members found. To give a customer a free plan, open them in Patient Management.</div></div>';
+    s += '<p class="muted">Open a customer to add days, cancel, or give a plan.</p>' +
+      '<div class="table-wrap"><table><thead><tr><th>Customer</th><th>Plan</th><th>Started</th><th>Valid until</th><th>Paid so far</th><th>Last activity</th></tr></thead><tbody>' +
+      d.members.map(function (m) {
+        return '<tr class="click" data-go="#family/' + m.uid + '"><td><strong>' + esc(m.name) + '</strong><div class="sub">' + esc(m.phone) + '</div></td>' +
+          '<td>' + (m.active ? '<span class="pill green">' + esc(prettyKey(m.plan)) + '</span>' : '<span class="pill red">Not active</span>') + '</td>' +
+          '<td>' + (m.active && m.start ? day(m.start) : '-') + '</td><td>' + (m.active ? day(m.expiry) : '-') + '</td><td>' + rs(m.paid) + '</td>' +
+          '<td>' + (m.lastPurchase ? viaLabel(m.lastPurchase.via) + '<div class="sub">' + dt(m.lastPurchase.date) + '</div>' : '-') + '</td></tr>';
+      }).join('') + '</tbody></table></div>';
+    return s + '</div>';
+  }
+
+  // ------------------------------------------------------------------ service areas
+  var areaEdit = null;
+  async function areasPage() {
+    var d = await api('/api/admin/areas');
+    var on = 0, cities = {};
+    d.areas.forEach(function (a) { if (a.active) { on++; cities[a.city.toLowerCase()] = 1; } });
+    var s = '<div class="cards">' + card('Areas in the list', d.areas.length, '') + card('Switched on', on, 'c-green') + card('Cities covered', Object.keys(cities).length, 'c-purple') + '</div>';
+    var e = null;
+    d.areas.forEach(function (a) { if (a.id === areaEdit) e = a; });
+    s += '<div class="panel"><h2>' + (e ? 'Edit area' : 'Add an area') + '</h2><div class="form-grid">' +
+      '<label>City<input id="aCity" maxlength="60" placeholder="Bengaluru" value="' + esc(e ? e.city : '') + '"></label>' +
+      '<label>Area name<input id="aArea" maxlength="80" placeholder="Jayanagar" value="' + esc(e ? e.area : '') + '"></label>' +
+      '<label class="wide">PIN codes (6 digits each, separated by commas)<input id="aPins" maxlength="400" placeholder="560011, 560041" value="' + esc(e ? e.pincodes : '') + '"></label></div>' +
+      '<div class="actions" style="margin-top:12px"><button class="btn primary" data-act="aSave"' + (e ? ' data-id="' + e.id + '"' : '') + '>' + (e ? 'Save changes' : 'Add area') + '</button>' +
+      (e ? '<button class="btn ghost" data-act="aCancel">Cancel</button>' : '') + '</div></div>';
+    s += '<div class="panel"><h2>Service areas</h2>';
+    if (!d.areas.length) s += '<div class="empty">No areas added yet. Add the first one above.</div>';
+    else {
+      s += '<div class="table-wrap"><table><thead><tr><th>City</th><th>Area</th><th>PIN codes</th><th>Status</th><th>Actions</th></tr></thead><tbody>' +
+        d.areas.map(function (a) {
+          return '<tr><td><strong>' + esc(a.city) + '</strong></td><td>' + esc(a.area) + '</td><td>' + esc(a.pincodes || '-') + '</td>' +
+            '<td>' + (a.active ? '<span class="pill green">On</span>' : '<span class="pill red">Off</span>') + '</td>' +
+            '<td><div class="actions"><button class="btn ghost small" data-act="aEdit" data-id="' + a.id + '">Edit</button>' +
+            (a.active ? '<button class="btn ghost small" data-act="aActive" data-id="' + a.id + '" data-val="0">Switch off</button>'
+              : '<button class="btn green small" data-act="aActive" data-id="' + a.id + '" data-val="1">Switch on</button>') +
+            '<button class="btn red small" data-act="aDel" data-id="' + a.id + '">Delete</button></div></td></tr>';
+        }).join('') + '</tbody></table></div>';
+    }
+    s += '<div class="note" style="margin-top:12px">This is your office list of where SathiCare works. The Service Areas screen in the patient app still shows its own built-in list, so a change here does not appear in the app yet.</div></div>';
+    s += '<div class="panel"><h2>Where bookings come from</h2>';
+    if (!d.demand.length) s += '<div class="empty">No hospitals yet.</div>';
+    else {
+      s += '<div class="table-wrap"><table style="min-width:0"><thead><tr><th>City</th><th>Hospitals in the app</th><th>Bookings</th><th>Completed</th></tr></thead><tbody>' +
+        d.demand.map(function (x) { return '<tr><td><strong>' + esc(x.city) + '</strong></td><td>' + x.hospitals + '</td><td>' + x.bookings + '</td><td>' + x.completed + '</td></tr>'; }).join('') +
+        '</tbody></table></div><p class="muted" style="margin:10px 0 0">Counted by the city of the hospital in each booking.</p>';
+    }
+    return s + '</div>';
+  }
+
   // ------------------------------------------------------------------ actions (event delegation)
   view.addEventListener('click', async function (ev) {
     var btn = ev.target.closest('[data-act]');
@@ -718,6 +896,14 @@
         if (act === 'wSearch') { walletSearch = $('wSearch').value.trim(); return route(); }
         if (act === 'paySearch') { paySearch = $('paySearch').value.trim(); payKind = $('payKind').value; payStatus = $('payStatus').value; return route(); }
         if (act === 'payTab') { payTab = val; return route(); }
+        if (act === 'hSearch') { hospSearch = $('hSearch').value.trim(); hospFilter = $('hFilter').value; return route(); }
+        if (act === 'hNew') { hospEdit = 'new'; return route(); }
+        if (act === 'hEdit') { hospEdit = id; await route(); window.scrollTo(0, 0); return; }
+        if (act === 'hCancel') { hospEdit = null; return route(); }
+        if (act === 'dSearch') { docSearch = $('dSearch').value.trim(); docCat = $('dCat').value; return route(); }
+        if (act === 'mSearch') { memSearch = $('mSearch').value.trim(); memFilter = $('mFilter').value; return route(); }
+        if (act === 'aEdit') { areaEdit = id; await route(); window.scrollTo(0, 0); return; }
+        if (act === 'aCancel') { areaEdit = null; return route(); }
         btn.disabled = true;
         if (act === 'addPartner') {
           var ph = $('apPhone').value.replace(/\D/g, ''), nm = $('apName').value.trim();
@@ -775,6 +961,61 @@
           if (note.trim()) ib.note = note.trim();
           await api('/api/admin/incidents/' + id, { method: 'POST', body: ib });
           toast('Alert updated.');
+        } else if (act === 'hSave') {
+          var hb = { name: $('hName').value.trim(), city: $('hCity').value.trim(), address: $('hAddress').value.trim(), partnered: $('hPartnered').checked, contact: $('hContact').value.trim() || null };
+          var loc = $('hLoc').value.split(',');
+          hb.lat = parseFloat(loc[0]); hb.lng = parseFloat(loc[1]);
+          if (hb.name.length < 2 || hb.city.length < 2 || hb.address.length < 3) { btn.disabled = false; return toast('Enter the hospital name, city and address.', true); }
+          if (loc.length !== 2 || !(hb.lat >= -90 && hb.lat <= 90) || !(hb.lng >= -180 && hb.lng <= 180)) { btn.disabled = false; return toast('Enter the location as two numbers, like 12.9716, 77.5946', true); }
+          if (id) await api('/api/admin/hospitals/' + id, { method: 'PATCH', body: hb });
+          else await api('/api/admin/hospitals', { method: 'POST', body: hb });
+          hospEdit = null;
+          toast(id ? 'Hospital updated.' : 'Hospital added. Customers can choose it now.');
+        } else if (act === 'hActive') {
+          if (val === '0' && !window.confirm('Hide this hospital? Customers will not be able to choose it for new bookings.')) { btn.disabled = false; return; }
+          await api('/api/admin/hospitals/' + id, { method: 'PATCH', body: { active: val === '1' } });
+          toast(val === '1' ? 'Hospital is shown in the app again.' : 'Hospital hidden.');
+        } else if (act === 'svc') {
+          if (val === '0' && !window.confirm('Switch this service off? Customers will not be able to book it until you switch it on again.')) { btn.disabled = false; return; }
+          await api('/api/admin/services/' + id, { method: 'POST', body: { enabled: val === '1' } });
+          toast(val === '1' ? 'Service switched on.' : 'Service switched off.');
+        } else if (act === 'docDel') {
+          var why = window.prompt('Why are you deleting this document? It will also disappear from the customer app and cannot be brought back.', '');
+          if (why === null) { btn.disabled = false; return; }
+          if (why.trim().length < 3) { btn.disabled = false; return toast('Type a reason to delete.', true); }
+          await api('/api/admin/documents/' + id, { method: 'DELETE', body: { reason: why.trim() } });
+          toast('Document deleted.');
+        } else if (act === 'member') {
+          var mr = $('mReason').value.trim(), mb;
+          if (mr.length < 3) { btn.disabled = false; return toast('Type a reason first.', true); }
+          if (val === 'extend') {
+            var md = parseInt($('mDays').value, 10);
+            if (!(md >= 1 && md <= 365)) { btn.disabled = false; return toast('Enter the number of days (1 to 365).', true); }
+            mb = { action: 'extend', days: md, reason: mr };
+          } else if (val === 'cancel') {
+            if (!window.confirm('Cancel this membership now? The customer loses the discount immediately.')) { btn.disabled = false; return; }
+            mb = { action: 'cancel', reason: mr };
+          } else {
+            if (!window.confirm('Give this customer a free ' + val + ' membership?')) { btn.disabled = false; return; }
+            mb = { action: 'grant', plan: val, reason: mr };
+          }
+          await api('/api/admin/users/' + id + '/membership', { method: 'POST', body: mb });
+          toast('Membership updated.');
+        } else if (act === 'aSave') {
+          var ab = { city: $('aCity').value.trim(), area: $('aArea').value.trim(), pincodes: $('aPins').value.trim() };
+          if (ab.city.length < 2 || ab.area.length < 2) { btn.disabled = false; return toast('Enter the city and the area name.', true); }
+          if (id) await api('/api/admin/areas/' + id, { method: 'PATCH', body: ab });
+          else await api('/api/admin/areas', { method: 'POST', body: ab });
+          areaEdit = null;
+          toast(id ? 'Area updated.' : 'Area added.');
+        } else if (act === 'aActive') {
+          await api('/api/admin/areas/' + id, { method: 'PATCH', body: { active: val === '1' } });
+          toast(val === '1' ? 'Area switched on.' : 'Area switched off.');
+        } else if (act === 'aDel') {
+          if (!window.confirm('Delete this area from the list?')) { btn.disabled = false; return; }
+          await api('/api/admin/areas/' + id, { method: 'DELETE' });
+          if (areaEdit === id) areaEdit = null;
+          toast('Area deleted.');
         } else if (act === 'status') {
           var label = val === 'cancelled' ? 'Cancel this booking?' : 'Mark this booking as no-show?';
           if (!window.confirm(label)) { btn.disabled = false; return; }
@@ -798,6 +1039,9 @@
     if (ev.target.id === 'bSearch') { bookingSearch = ev.target.value.trim(); bookingFilter = $('bFilter').value; route(); }
     if (ev.target.id === 'fSearch') { familySearch = ev.target.value.trim(); familyFilter = $('fFilter').value; route(); }
     if (ev.target.id === 'wSearch') { walletSearch = ev.target.value.trim(); route(); }
+    if (ev.target.id === 'hSearch') { hospSearch = ev.target.value.trim(); hospFilter = $('hFilter').value; route(); }
+    if (ev.target.id === 'dSearch') { docSearch = ev.target.value.trim(); docCat = $('dCat').value; route(); }
+    if (ev.target.id === 'mSearch') { memSearch = ev.target.value.trim(); memFilter = $('mFilter').value; route(); }
     if (ev.target.id === 'paySearch') { paySearch = ev.target.value.trim(); payKind = $('payKind').value; payStatus = $('payStatus').value; route(); }
   });
   view.addEventListener('change', function (ev) {
@@ -807,6 +1051,9 @@
     if (ev.target.id === 'payKind' || ev.target.id === 'payStatus') { payKind = $('payKind').value; payStatus = $('payStatus').value; paySearch = $('paySearch').value.trim(); route(); }
     if (ev.target.id === 'payoutStatus') { payoutStatus = ev.target.value; route(); }
     if (ev.target.id === 'iStatus') { incidentStatus = ev.target.value; route(); }
+    if (ev.target.id === 'hFilter') { hospFilter = ev.target.value; hospSearch = $('hSearch').value.trim(); route(); }
+    if (ev.target.id === 'dCat') { docCat = ev.target.value; docSearch = $('dSearch').value.trim(); route(); }
+    if (ev.target.id === 'mFilter') { memFilter = ev.target.value; memSearch = $('mSearch').value.trim(); route(); }
   });
 
   // ------------------------------------------------------------------ start

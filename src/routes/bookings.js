@@ -52,6 +52,12 @@ bookings.post('/', wrap(async (req, res) => {
   const { rows: hosp } = await q('SELECT id FROM hospitals WHERE id=$1 AND active', [d.hospitalId]);
   if (!hosp[0]) throw notFound('Hospital');
 
+  // Admin can switch a service off (Admin panel > Service Management)
+  const { rows: sv } = await q(`SELECT value FROM app_settings WHERE key='services'`);
+  if (sv[0]?.value?.[d.serviceType]?.enabled === false) {
+    throw new ApiError(400, 'SERVICE_OFF', 'This service is not available right now. Please choose another service.');
+  }
+
   const amount = env.PRICES[d.serviceType];
   const advance = Math.round(amount * env.ADVANCE_RATIO);
   const appt = new Date(d.appointmentTime);
