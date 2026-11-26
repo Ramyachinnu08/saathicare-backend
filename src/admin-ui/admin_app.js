@@ -1,4 +1,4 @@
-/* SathiCare Admin - Part 1: login, dashboard, partners, bookings, partner assignment */
+/* SathiCare Admin - Parts 1 and 2: login, dashboard, partners, bookings, assignment, patients, payments, wallet, emergency, live tracking */
 (function () {
   'use strict';
 
@@ -159,11 +159,11 @@
 
   // ------------------------------------------------------------------ navigation
   var NAV = [
-    ['dashboard', 'Dashboard', 1], ['patients', 'Patient Management', 2], ['partners', 'Partner Management', 1],
+    ['dashboard', 'Dashboard', 1], ['patients', 'Patient Management', 1], ['partners', 'Partner Management', 1],
     ['hospitals', 'Hospital Management', 3], ['services', 'Service Management', 3], ['bookings', 'Booking Management', 1],
-    ['assign', 'Partner Assignment', 1], ['live', 'Live Visit Tracking', 2], ['documents', 'Document Management', 3],
-    ['payments', 'Payment Management', 2], ['wallet', 'Wallet Management', 2], ['membership', 'Membership Management', 3],
-    ['emergency', 'Emergency Management', 2], ['notifications', 'Notification Management', 4], ['reviews', 'Reviews & Ratings', 4],
+    ['assign', 'Partner Assignment', 1], ['live', 'Live Visit Tracking', 1], ['documents', 'Document Management', 3],
+    ['payments', 'Payment Management', 1], ['wallet', 'Wallet Management', 1], ['membership', 'Membership Management', 3],
+    ['emergency', 'Emergency Management', 1], ['notifications', 'Notification Management', 4], ['reviews', 'Reviews & Ratings', 4],
     ['areas', 'Service Areas', 3], ['reports', 'Reports & Analytics', 4], ['support', 'Support Management', 4],
     ['roles', 'Admin Roles & Permissions', 4], ['settings', 'Settings', 4]
   ];
@@ -183,14 +183,15 @@
   function loading() { view.innerHTML = '<div class="empty">Loading...</div>'; }
   function failed(e) { view.innerHTML = '<div class="empty">Could not load: ' + esc(e.message) + '</div>'; }
 
-  var routeToken = 0;
+  var routeToken = 0, liveTimer = null;
   async function route() {
     if (!session) return;
     var h = (location.hash || '#dashboard').slice(1);
     var parts = h.split('/');
     var page = parts[0], id = parts[1];
     var my = ++routeToken;
-    loading();
+    clearTimeout(liveTimer);
+    if (!(page === 'live' && view.querySelector('.live-grid'))) loading();
     try {
       var html;
       if (page === 'dashboard') { setActive('dashboard', 'Dashboard'); html = await dashboardPage(); }
@@ -199,8 +200,17 @@
       else if (page === 'bookings') { setActive('bookings', 'Booking Management'); html = await bookingsPage(); }
       else if (page === 'booking' && id) { setActive('bookings', 'Booking Details'); html = await bookingPage(id); }
       else if (page === 'assign') { setActive('assign', 'Partner Assignment'); html = await assignPage(); }
+      else if (page === 'patients') { setActive('patients', 'Patient Management'); html = await familiesPage(); }
+      else if (page === 'family' && id) { setActive('patients', 'Patient Account'); html = await familyPage(id); }
+      else if (page === 'payments') { setActive('payments', 'Payment Management'); html = await paymentsPage(); }
+      else if (page === 'wallet') { setActive('wallet', 'Wallet Management'); html = await walletPage(); }
+      else if (page === 'emergency') { setActive('emergency', 'Emergency Management'); html = await emergencyPage(); }
+      else if (page === 'live') { setActive('live', 'Live Visit Tracking'); html = await livePage(); }
       else { html = soonPage(page); }
-      if (my === routeToken) view.innerHTML = html;
+      if (my === routeToken) {
+        view.innerHTML = html;
+        if (page === 'live') liveTimer = setTimeout(function () { if ((location.hash || '').slice(1) === 'live') route(); }, 20000);
+      }
     } catch (e) {
       if (my === routeToken && session) failed(e);
     }
@@ -213,7 +223,7 @@
     if (!n) { setActive('', 'Not found'); return '<div class="empty">Page not found.</div>'; }
     setActive(n[0], n[1]);
     return '<div class="panel"><h2>' + esc(n[1]) + '</h2><p class="muted">This section is planned for Part ' + n[2] +
-      ' of the admin panel and is not built yet. Dashboard, Partner Management, Booking Management and Partner Assignment are ready to use now.</p></div>';
+      ' of the admin panel and is not built yet. The sections without a Part label in the menu are ready to use.</p></div>';
   }
 
   // ------------------------------------------------------------------ dashboard
@@ -272,23 +282,24 @@
     var d = await api('/api/admin/dashboard');
     var c = d.cards;
     var s = '<div class="cards">' +
-      card('Total Patients', c.total_patients, '') +
+      card('Total Patients', c.total_patients, '', '#patients') +
       card('Total Partners', c.total_partners, 'c-blue', '#partners') +
       card('Verified Partners', c.verified_partners, 'c-green', '#partners') +
       card('Pending Partner Approvals', c.pending_partners, 'c-orange', '#partners') +
       card('Total Bookings', c.total_bookings, '', '#bookings') +
       card('New Bookings Today', c.new_bookings, 'c-blue', '#bookings') +
       card('Waiting For Partner', c.awaiting_partner, 'c-orange', '#assign') +
-      card('Active Visits', c.active_visits, 'c-purple', '#bookings') +
+      card('Active Visits', c.active_visits, 'c-purple', '#live') +
       card('Completed Visits', c.completed_visits, 'c-green', '#bookings') +
       card('Cancelled Bookings', c.cancelled_bookings, 'c-red', '#bookings') +
-      card('Total Revenue', rs(c.total_revenue), 'c-green') +
-      card('Pending Payments', rs(c.pending_payments), 'c-orange') +
-      card('Emergency Requests', c.emergency_requests, 'c-red') +
+      card('Total Revenue', rs(c.total_revenue), 'c-green', '#payments') +
+      card('Pending Payments', rs(c.pending_payments), 'c-orange', '#payments') +
+      card('Emergency Requests', c.emergency_requests, 'c-red', '#emergency') +
       '</div>';
     s += '<div class="panel"><h2>Quick actions</h2><div class="quick">' +
       '<a class="btn primary" href="#assign">Assign partners</a><a class="btn ghost" href="#bookings">All bookings</a>' +
-      '<a class="btn ghost" href="#partners">Partners</a></div></div>';
+      '<a class="btn ghost" href="#partners">Partners</a><a class="btn ghost" href="#patients">Patients</a><a class="btn ghost" href="#live">Live tracking</a>' +
+      '<a class="btn ghost" href="#payments">Payments</a><a class="btn ghost" href="#emergency">Emergency</a></div></div>';
     s += '<div class="grid-2"><div class="panel"><h2>Bookings in the last 7 days</h2>' + barChart(d.byDay) + '</div>' +
       '<div class="panel"><h2>Bookings by status</h2>' + statusBars(d.byStatus) + '</div></div>';
     s += '<div class="panel"><h2>Recent bookings</h2>' + bookingRows(d.recentBookings) + '</div>';
@@ -356,10 +367,12 @@
     var d = await api('/api/admin/partners/' + encodeURIComponent(id));
     var p = d.partner;
     var s = '<a class="back" href="#partners">&larr; Back to partners</a>';
-    s += '<div class="head-row"><h2>' + esc(p.name) + '</h2>' + verifiedPill(p) + partnerStatusPill(p.status) + '<div class="spacer"></div>' +
+    s += '<div class="head-row"><h2>' + esc(p.name) + '</h2>' + verifiedPill(p) + partnerStatusPill(p.status) + (p.blocked ? '<span class="pill red">Blocked</span>' : '') + '<div class="spacer"></div>' +
       (p.verified
         ? '<button class="btn red" data-act="approve" data-id="' + p.uid + '" data-val="0">Remove approval</button>'
-        : '<button class="btn green" data-act="approve" data-id="' + p.uid + '" data-val="1">Approve partner</button>') + '</div>';
+        : '<button class="btn green" data-act="approve" data-id="' + p.uid + '" data-val="1">Approve partner</button>') +
+      (p.blocked ? '<button class="btn green" data-act="block" data-id="' + p.uid + '" data-val="0">Unblock account</button>'
+        : '<button class="btn red" data-act="block" data-id="' + p.uid + '" data-val="1">Block account</button>') + '</div>';
     s += '<div class="grid-2"><div class="panel"><h2>Profile</h2><dl class="kv">' +
       '<dt>Mobile</dt><dd>' + esc(p.phone) + '</dd><dt>Email</dt><dd>' + esc(p.email || '-') + '</dd>' +
       '<dt>Joined</dt><dd>' + dt(p.createdAt) + '</dd><dt>Vehicle</dt><dd>' + esc(p.vehicle || '-') + '</dd>' +
@@ -379,6 +392,13 @@
       }
     }
     s += '</div>';
+    s += '<div class="panel"><h2>Bonus or deduction</h2><div class="actions">' +
+      '<select id="adjKind" aria-label="Type">' + opt('bonus', 'Bonus (add)', 'bonus') + opt('incentive', 'Incentive (add)', '') + opt('compensation', 'Compensation (add)', '') +
+      opt('penalty', 'Penalty (deduct)', '') + opt('tds', 'TDS (deduct)', '') + '</select>' +
+      '<input id="adjAmt" inputmode="numeric" placeholder="Amount in Rs" style="max-width:140px" aria-label="Amount">' +
+      '<input id="adjReason" placeholder="Reason" style="max-width:280px" aria-label="Reason">' +
+      '<button class="btn primary" data-act="adjust" data-id="' + p.uid + '">Save</button></div>' +
+      '<p class="muted" style="margin:8px 0 0">This shows in the partner app under Earnings.</p></div>';
     s += '<div class="panel"><h2>Work history</h2>' + bookingRows(d.jobs) + '</div>';
     if (d.rejections.length) {
       s += '<div class="panel"><h2>Rejected requests</h2><div class="table-wrap"><table><thead><tr><th>Booking</th><th>Reason</th><th>When</th></tr></thead><tbody>' +
@@ -440,16 +460,23 @@
     if (b.status === 'pendingVerification' && b.paymentStatus === 'pending') {
       s += '<p class="note" style="margin-top:12px">The advance is not paid yet. Confirming records the call-back, but the booking moves to Confirmed only after payment.</p>';
     }
-    if (!finished && b.paymentStatus !== 'pending') {
-      s += '<p class="note" style="margin-top:12px">Cancelling here does not refund the advance automatically yet. Refunds come in Part 2 (Payment and Wallet Management).</p>';
+    var paidTotal = 0;
+    d.payments.forEach(function (p) { if (p.status === 'success' && p.kind !== 'refund') paidTotal += p.amount; });
+    if (paidTotal > 0 && b.paymentStatus !== 'refunded') {
+      s += '<div class="actions" style="margin-top:12px"><span class="muted">Refund to customer wallet:</span>' +
+        '<input id="refundAmt" inputmode="numeric" value="' + paidTotal + '" style="max-width:110px" aria-label="Refund amount">' +
+        '<input id="refundNote" placeholder="Reason (optional)" style="max-width:240px" aria-label="Refund reason">' +
+        '<button class="btn ghost" data-act="refund" data-id="' + b.id + '">Refund</button></div>' +
+        '<p class="muted" style="margin:8px 0 0">Paid so far: ' + rs(paidTotal) + '. Cancelling does not refund by itself; use Refund when money should go back.</p>';
     }
+    if (b.paymentStatus === 'refunded') s += '<p class="muted" style="margin:10px 0 0">This booking has been refunded to the customer wallet.</p>';
     s += '</div>';
 
     s += '<div class="grid-2"><div class="panel"><h2>Patient and family</h2><dl class="kv">' +
       '<dt>Patient</dt><dd>' + esc(b.patientName) + '</dd>' +
       (d.patient ? '<dt>Age / Gender</dt><dd>' + esc(d.patient.age) + ' / ' + esc(d.patient.gender) + '</dd><dt>Condition</dt><dd>' + esc(d.patient.condition || '-') + '</dd>' +
         '<dt>Mobility</dt><dd>' + esc(d.patient.mobility) + '</dd><dt>Emergency contact</dt><dd>' + esc(d.patient.emergencyContact) + '</dd>' : '') +
-      '<dt>Booked by</dt><dd>' + esc(d.family ? d.family.name : '-') + '</dd><dt>Family mobile</dt><dd>' + esc(d.family ? d.family.phone : '-') + '</dd></dl></div>' +
+      '<dt>Booked by</dt><dd>' + (d.family ? '<a href="#family/' + b.familyUid + '">' + esc(d.family.name) + '</a>' : '-') + '</dd><dt>Family mobile</dt><dd>' + esc(d.family ? d.family.phone : '-') + '</dd></dl></div>' +
       '<div class="panel"><h2>Hospital and appointment</h2><dl class="kv">' +
       '<dt>Hospital</dt><dd>' + esc(b.hospitalName) + '</dd><dt>Address</dt><dd>' + esc(d.hospital ? d.hospital.address : '-') + '</dd>' +
       '<dt>Department</dt><dd>' + esc(b.department || '-') + '</dd><dt>Appointment</dt><dd>' + dt(b.appointmentTime) + '</dd>' +
@@ -502,6 +529,180 @@
     return s + '</tbody></table></div></div>';
   }
 
+
+  // ------------------------------------------------------------------ patients (family accounts)
+  var familySearch = '', familyFilter = 'all';
+  async function familiesPage() {
+    var d = await api('/api/admin/families?filter=' + familyFilter + '&q=' + encodeURIComponent(familySearch));
+    var s = '<div class="toolbar"><input id="fSearch" placeholder="Search name, mobile, email or patient name" value="' + esc(familySearch) + '">' +
+      '<select id="fFilter" aria-label="Filter accounts">' + opt('all', 'All accounts', familyFilter) + opt('blocked', 'Blocked only', familyFilter) + '</select>' +
+      '<button class="btn ghost" data-act="fSearch">Search</button><span class="muted">' + d.families.length + ' account(s)</span></div><div class="panel">';
+    if (!d.families.length) return s + '<div class="empty">No accounts found.</div></div>';
+    s += '<div class="table-wrap"><table><thead><tr><th>Account</th><th>Joined</th><th>Patients</th><th>Bookings</th><th>Paid</th><th>Wallet</th><th>Status</th></tr></thead><tbody>';
+    d.families.forEach(function (f) {
+      s += '<tr class="click" data-go="#family/' + f.uid + '"><td><strong>' + esc(f.name) + '</strong><div class="sub">' + esc(f.phone) + (f.email ? ' - ' + esc(f.email) : '') + '</div></td>' +
+        '<td>' + day(f.createdAt) + '</td><td>' + f.patientCount + '</td><td>' + f.bookingCount + '</td><td>' + rs(f.totalPaid) + '</td><td>' + rs(f.walletBalance) + '</td>' +
+        '<td>' + (f.blocked ? '<span class="pill red">Blocked</span>' : '<span class="pill green">Active</span>') + '</td></tr>';
+    });
+    return s + '</tbody></table></div></div>';
+  }
+  function txRows(list) {
+    if (!list.length) return '<div class="empty">No wallet transactions.</div>';
+    var T = { credit: ['Added', 'green'], debit: ['Spent', 'red'], refund: ['Refund', 'blue'] };
+    return '<div class="table-wrap"><table style="min-width:0"><thead><tr><th>When</th><th>Type</th><th>Note</th><th>Amount</th></tr></thead><tbody>' +
+      list.map(function (t) {
+        var x = T[t.type] || [t.type, ''];
+        return '<tr><td>' + dt(t.date) + '</td><td><span class="pill ' + x[1] + '">' + esc(x[0]) + '</span></td><td>' + esc(t.note || '') + '</td><td>' + (t.type === 'debit' ? '- ' : '+ ') + rs(t.amount) + '</td></tr>';
+      }).join('') + '</tbody></table></div>';
+  }
+  async function familyPage(id) {
+    var d = await api('/api/admin/families/' + encodeURIComponent(id));
+    var f = d.family;
+    var s = '<a class="back" href="#patients">&larr; Back to patients</a>';
+    s += '<div class="head-row"><h2>' + esc(f.name) + '</h2>' + (f.blocked ? '<span class="pill red">Blocked</span>' : '<span class="pill green">Active</span>') + '<div class="spacer"></div>' +
+      (f.blocked ? '<button class="btn green" data-act="block" data-id="' + f.uid + '" data-val="0">Unblock account</button>'
+        : '<button class="btn red" data-act="block" data-id="' + f.uid + '" data-val="1">Block account</button>') + '</div>';
+    s += '<div class="grid-2"><div class="panel"><h2>Registration details</h2><dl class="kv">' +
+      '<dt>Mobile</dt><dd>' + esc(f.phone) + (f.phoneVerified ? ' <span class="pill green">Verified</span>' : ' <span class="pill orange">Not verified</span>') + '</dd>' +
+      '<dt>Email</dt><dd>' + esc(f.email || '-') + '</dd><dt>Account type</dt><dd>' + esc(prettyKey(f.accountType)) + '</dd>' +
+      '<dt>Joined</dt><dd>' + dt(f.createdAt) + '</dd><dt>Bookings</dt><dd>' + f.bookingCount + '</dd><dt>Total paid</dt><dd>' + rs(f.totalPaid) + '</dd></dl>' +
+      (d.profile ? '<h2 style="margin-top:14px">Profile details</h2>' + renderValue(d.profile) : '') + '</div>';
+    var m = d.membership, mActive = m && m.plan && m.expiry && new Date(m.expiry) > new Date();
+    s += '<div class="panel"><h2>Wallet</h2><dl class="kv"><dt>Balance</dt><dd><strong>' + rs(d.wallet.balance) + '</strong></dd>' +
+      '<dt>Membership</dt><dd>' + (mActive ? esc(prettyKey(m.plan)) + ' until ' + day(m.expiry) : 'None') + '</dd></dl>' +
+      '<div class="actions" style="margin-top:12px"><input id="wAmt" inputmode="numeric" placeholder="Amount in Rs" style="max-width:140px" aria-label="Amount">' +
+      '<input id="wNote" placeholder="Reason (required)" style="max-width:220px" aria-label="Reason">' +
+      '<button class="btn green small" data-act="wallet" data-id="' + f.uid + '" data-val="1">Add</button>' +
+      '<button class="btn red small" data-act="wallet" data-id="' + f.uid + '" data-val="-1">Deduct</button></div>' +
+      '<p class="muted" style="margin:8px 0 0">Every adjustment is recorded with your admin account and shown to the customer in their wallet history.</p></div></div>';
+    s += '<div class="panel"><h2>Patients and family members</h2>';
+    if (!d.patients.length) s += '<div class="empty">No patients added.</div>';
+    else {
+      s += '<div class="table-wrap"><table><thead><tr><th>Name</th><th>Age / Gender</th><th>Condition</th><th>Mobility</th><th>Allergies</th><th>Emergency contact</th></tr></thead><tbody>' +
+        d.patients.map(function (p) {
+          return '<tr><td><strong>' + esc(p.name) + '</strong></td><td>' + esc(p.age) + ' / ' + esc(p.gender) + '</td><td>' + esc(p.condition || '-') + '</td><td>' + esc(prettyKey(p.mobility)) + '</td><td>' + esc(p.allergies || '-') + '</td><td>' + esc(p.emergencyContact) + '</td></tr>';
+        }).join('') + '</tbody></table></div>';
+    }
+    s += '</div><div class="panel"><h2>Booking history</h2>' + bookingRows(d.bookings) + '</div>';
+    s += '<div class="grid-2"><div class="panel"><h2>Payment history</h2>' + (d.payments.length
+      ? '<div class="table-wrap"><table style="min-width:0"><thead><tr><th>When</th><th>Booking</th><th>Type</th><th>Amount</th><th>Result</th></tr></thead><tbody>' +
+        d.payments.map(function (p) { return '<tr><td>' + dt(p.at) + '</td><td>' + esc(p.code) + '</td><td>' + esc(p.kind) + '</td><td>' + rs(p.amount) + '</td><td>' + esc(p.status) + '</td></tr>'; }).join('') + '</tbody></table></div>'
+      : '<div class="empty">No payments.</div>') + '</div><div class="panel"><h2>Wallet history</h2>' + txRows(d.wallet.transactions) + '</div></div>';
+    return s;
+  }
+
+  // ------------------------------------------------------------------ payments
+  var payTab = 'tx', payKind = '', payStatus = '', paySearch = '', payoutStatus = 'processing';
+  var PAYSTATUS = { success: 'green', failed: 'red', created: 'orange', processing: 'orange', paid: 'green' };
+  async function paymentsPage() {
+    var d = await api('/api/admin/payments?kind=' + payKind + '&status=' + payStatus + '&q=' + encodeURIComponent(paySearch));
+    var m = d.summary;
+    var s = '<div class="cards">' + card('Collected from customers', rs(m.collected), 'c-green') + card('Refunded', rs(m.refunded), 'c-red') +
+      card('Balance due from customers', rs(m.balanceDue), 'c-orange') + card('Partner earnings (' + m.sharePercent + '%)', rs(m.partnerEarnings), 'c-blue') +
+      card('Platform share (' + (100 - m.sharePercent) + '%)', rs(m.platformShare), '') + card('Payouts requested', rs(m.payoutsPending), 'c-orange') +
+      card('Payouts paid', rs(m.payoutsPaid), 'c-green') + card('Failed transactions', m.failedCount, 'c-red') + '</div>';
+    s += '<p class="muted">Partner earnings and platform share are calculated on completed visits only.</p>';
+    s += '<div class="toolbar" style="margin-top:14px"><button class="btn ' + (payTab === 'tx' ? 'primary' : 'ghost') + '" data-act="payTab" data-val="tx">Customer transactions</button>' +
+      '<button class="btn ' + (payTab === 'payouts' ? 'primary' : 'ghost') + '" data-act="payTab" data-val="payouts">Partner payouts</button></div>';
+    if (payTab === 'tx') {
+      s += '<div class="toolbar"><input id="paySearch" placeholder="Search booking ID, name or mobile" value="' + esc(paySearch) + '">' +
+        '<select id="payKind" aria-label="Payment type">' + opt('', 'All types', payKind) + opt('advance', 'Advance', payKind) + opt('balance', 'Balance', payKind) + opt('refund', 'Refund', payKind) + '</select>' +
+        '<select id="payStatus" aria-label="Payment result">' + opt('', 'All results', payStatus) + opt('success', 'Success', payStatus) + opt('failed', 'Failed', payStatus) + opt('created', 'Started, not finished', payStatus) + '</select>' +
+        '<button class="btn ghost" data-act="paySearch">Search</button></div><div class="panel">';
+      if (!d.payments.length) s += '<div class="empty">No transactions found.</div>';
+      else {
+        s += '<div class="table-wrap"><table><thead><tr><th>When</th><th>Booking</th><th>Customer</th><th>Type</th><th>Method</th><th>Amount</th><th>Result</th><th>Reference</th></tr></thead><tbody>' +
+          d.payments.map(function (p) {
+            return '<tr class="click" data-go="#booking/' + p.bookingId + '"><td>' + dt(p.at) + '</td><td><strong>' + esc(p.code) + '</strong></td><td>' + esc(p.familyName) + '<div class="sub">' + esc(p.familyPhone) + '</div></td>' +
+              '<td>' + esc(prettyKey(p.kind)) + '</td><td>' + esc(p.method || '-') + '</td><td>' + rs(p.amount) + '</td><td><span class="pill ' + (PAYSTATUS[p.status] || '') + '">' + esc(p.status) + '</span></td>' +
+              '<td class="sub">' + esc(p.paymentId || p.orderId || '-') + '</td></tr>';
+          }).join('') + '</tbody></table></div>';
+      }
+      return s + '</div>';
+    }
+    var po = await api('/api/admin/payouts?status=' + payoutStatus);
+    s += '<div class="toolbar"><select id="payoutStatus" aria-label="Payout status">' + opt('processing', 'Waiting to be paid', payoutStatus) + opt('paid', 'Paid', payoutStatus) + opt('failed', 'Failed', payoutStatus) + opt('all', 'All', payoutStatus) + '</select></div><div class="panel">';
+    if (!po.payouts.length) return s + '<div class="empty">No payout requests here.</div></div>';
+    s += '<p class="muted">Send the money from your bank or UPI app first, then press Mark paid. This page records the payout; it does not move money.</p>' +
+      '<div class="table-wrap"><table><thead><tr><th>Requested</th><th>Partner</th><th>Amount</th><th>Method</th><th>Reference</th><th>Status</th><th></th></tr></thead><tbody>' +
+      po.payouts.map(function (w) {
+        return '<tr><td>' + dt(w.at) + '</td><td><a href="#partner/' + w.partnerId + '"><strong>' + esc(w.name) + '</strong></a><div class="sub">' + esc(w.phone) + ' - open partner for bank details</div></td>' +
+          '<td>' + rs(w.amount) + '</td><td>' + esc(String(w.method).toUpperCase()) + '</td><td class="sub">' + esc(w.reference || '-') + '</td>' +
+          '<td><span class="pill ' + (PAYSTATUS[w.status] || '') + '">' + esc(w.status === 'processing' ? 'Waiting' : w.status) + '</span>' + (w.paidAt ? '<div class="sub">' + dt(w.paidAt) + '</div>' : '') + '</td>' +
+          '<td>' + (w.status === 'processing' ? '<div class="actions"><button class="btn green small" data-act="payout" data-id="' + w.id + '" data-val="paid">Mark paid</button>' +
+            '<button class="btn red small" data-act="payout" data-id="' + w.id + '" data-val="failed">Mark failed</button></div>' : '') + '</td></tr>';
+      }).join('') + '</tbody></table></div>';
+    return s + '</div>';
+  }
+
+  // ------------------------------------------------------------------ wallet
+  var walletSearch = '';
+  async function walletPage() {
+    var d = await api('/api/admin/wallets?q=' + encodeURIComponent(walletSearch));
+    var s = '<div class="cards">' + card('Total money held in wallets', rs(d.totalBalance), 'c-green') + card('Wallets', d.wallets.length, '') + '</div>';
+    s += '<div class="toolbar" style="margin-top:14px"><input id="wSearch" placeholder="Search name or mobile" value="' + esc(walletSearch) + '"><button class="btn ghost" data-act="wSearch">Search</button></div><div class="panel">';
+    if (!d.wallets.length) return s + '<div class="empty">No wallets yet. A wallet appears after a customer adds money or gets a refund.</div></div>';
+    s += '<p class="muted">Open a customer to see every transaction or to add or deduct money.</p>' +
+      '<div class="table-wrap"><table><thead><tr><th>Customer</th><th>Balance</th><th>Added</th><th>Spent</th><th>Refunds</th><th>Transactions</th><th>Last activity</th></tr></thead><tbody>' +
+      d.wallets.map(function (w) {
+        return '<tr class="click" data-go="#family/' + w.uid + '"><td><strong>' + esc(w.name) + '</strong><div class="sub">' + esc(w.phone) + '</div></td><td><strong>' + rs(w.balance) + '</strong></td>' +
+          '<td>' + rs(w.added) + '</td><td>' + rs(w.spent) + '</td><td>' + rs(w.refunded) + '</td><td>' + w.txCount + '</td>' +
+          '<td>' + (w.last ? esc(w.last.note || '') + '<div class="sub">' + dt(w.last.date) + '</div>' : '-') + '</td></tr>';
+      }).join('') + '</tbody></table></div>';
+    return s + '</div>';
+  }
+
+  // ------------------------------------------------------------------ emergency
+  var incidentStatus = 'open';
+  var ITYPE = { sos: ['SOS', 'red'], ambulance: ['Ambulance', 'red'], support: ['Support', 'orange'], companion: ['Called partner', 'blue'], family: ['Called family', 'blue'] };
+  var ISTATUS = { open: ['Open', 'red'], acknowledged: ['In progress', 'orange'], resolved: ['Resolved', 'green'] };
+  async function emergencyPage() {
+    var d = await api('/api/admin/incidents?status=' + incidentStatus);
+    var s = '<div class="toolbar"><select id="iStatus" aria-label="Filter alerts">' + opt('open', 'Open alerts', incidentStatus) + opt('acknowledged', 'In progress', incidentStatus) +
+      opt('resolved', 'Resolved', incidentStatus) + opt('all', 'All (history)', incidentStatus) + '</select><span class="muted">' + d.incidents.length + ' alert(s)</span></div>';
+    if (!d.incidents.length) return s + '<div class="panel"><div class="empty">No alerts here.</div></div>';
+    d.incidents.forEach(function (i) {
+      var t = ITYPE[i.type] || [i.type, ''], st = ISTATUS[i.status] || [i.status, ''];
+      s += '<div class="panel"><div class="head-row" style="margin-bottom:10px"><span class="pill ' + t[1] + '">' + esc(t[0]) + '</span><span class="pill ' + st[1] + '">' + esc(st[0]) + '</span>' +
+        '<span class="muted">' + dt(i.createdAt) + '</span><div class="spacer"></div>' +
+        (i.status === 'open' ? '<button class="btn primary small" data-act="incident" data-id="' + i.id + '" data-val="acknowledged">I am handling this</button>' : '') +
+        (i.status !== 'resolved' ? '<button class="btn green small" data-act="incident" data-id="' + i.id + '" data-val="resolved">Mark resolved</button>' : '') + '</div>' +
+        '<dl class="kv"><dt>Raised by</dt><dd>' + esc(i.raisedByName || '-') + ' (' + esc(i.raisedByRole === 'attendant' ? 'partner' : 'customer') + ') ' + esc(i.familyPhone || '') + '</dd>' +
+        '<dt>Patient</dt><dd>' + esc(i.patientName || '-') + '</dd>' +
+        '<dt>Booking</dt><dd>' + (i.bookingId ? '<a href="#booking/' + i.bookingId + '">' + esc(i.bookingCode || 'Open booking') + '</a>' : 'No booking linked') + '</dd>' +
+        '<dt>Partner</dt><dd>' + esc(i.attendantName || '-') + ' ' + esc(i.attendantPhone || '') + '</dd>' +
+        '<dt>Location of alert</dt><dd>' + (i.lat != null ? '<a target="_blank" rel="noopener" href="https://www.google.com/maps?q=' + i.lat + ',' + i.lng + '">Open in Google Maps</a>' : 'Not shared') + '</dd>' +
+        '<dt>Partner location</dt><dd>' + (i.partnerLat != null ? '<a target="_blank" rel="noopener" href="https://www.google.com/maps?q=' + i.partnerLat + ',' + i.partnerLng + '">Open in Google Maps</a>' : '-') + '</dd>' +
+        '<dt>Notes</dt><dd>' + (i.note ? esc(i.note).replace(/\n/g, '<br>') : '-') + '</dd>' +
+        (i.handledByName ? '<dt>Handled by</dt><dd>' + esc(i.handledByName) + (i.resolvedAt ? ', resolved ' + dt(i.resolvedAt) : '') + '</dd>' : '') + '</dl></div>';
+    });
+    return s;
+  }
+
+  // ------------------------------------------------------------------ live tracking
+  async function livePage() {
+    var d = await api('/api/admin/live');
+    var s = '<p class="muted">Visits in progress right now. This page refreshes by itself every 20 seconds.</p>';
+    if (!d.visits.length) return s + '<div class="panel live-grid"><div class="empty">No visits are in progress.</div></div>';
+    s += '<div class="grid-2 live-grid" style="margin-top:0">';
+    d.visits.forEach(function (b) {
+      var done = 0;
+      b.steps.forEach(function (st) { if (st.done) done++; });
+      s += '<div class="panel" style="margin-top:0"><div class="head-row" style="margin-bottom:8px"><a href="#booking/' + b.id + '"><strong>' + esc(b.code) + '</strong></a>' + statusPill(b.status) +
+        '<div class="spacer"></div><span class="muted">' + done + ' of ' + b.steps.length + ' steps</span></div>' +
+        '<dl class="kv"><dt>Patient</dt><dd>' + esc(b.patientName) + ' <span class="muted">' + esc(b.familyPhone || '') + '</span></dd>' +
+        '<dt>Hospital</dt><dd>' + esc(b.hospitalName) + ' <span class="muted">' + dt(b.appointmentTime) + '</span></dd>' +
+        '<dt>Partner</dt><dd>' + esc(b.attendantName || '-') + ' <span class="muted">' + esc(b.attendantPhone || '') + '</span></dd>' +
+        '<dt>Partner location</dt><dd>' + (b.attendantLat != null ? '<a target="_blank" rel="noopener" href="https://www.google.com/maps?q=' + b.attendantLat + ',' + b.attendantLng + '">Open in Google Maps</a> <span class="muted">updated ' + dt(b.lastLocationAt) + '</span>' : 'Not shared yet') + '</dd>' +
+        '<dt>Pickup OTP check</dt><dd>' + (b.serviceStartedAt ? 'Verified at ' + dt(b.serviceStartedAt) : 'Not verified yet') + '</dd>' +
+        '<dt>Handover OTP</dt><dd>' + esc(b.handoverOtp || '-') + ' <span class="muted">(customer confirms at drop)</span></dd></dl>' +
+        '<ul class="steps" style="margin-top:10px">' + b.steps.map(function (st) {
+          return '<li><span class="dot' + (st.done ? ' on' : '') + '"></span><span>' + esc(st.label) + '</span><span class="spacer"></span><span class="muted">' + (st.done ? dt(st.time) : 'Pending') + '</span></li>';
+        }).join('') + '</ul></div>';
+    });
+    return s + '</div>';
+  }
+
   // ------------------------------------------------------------------ actions (event delegation)
   view.addEventListener('click', async function (ev) {
     var btn = ev.target.closest('[data-act]');
@@ -513,6 +714,10 @@
         if (act === 'pSearch') { partnerSearch = $('pSearch').value.trim(); partnerFilter = $('pFilter').value; return route(); }
         if (act === 'bSearch') { bookingSearch = $('bSearch').value.trim(); bookingFilter = $('bFilter').value; return route(); }
         if (act === 'toggleAdd') { $('addPartner').classList.toggle('hidden'); return; }
+        if (act === 'fSearch') { familySearch = $('fSearch').value.trim(); familyFilter = $('fFilter').value; return route(); }
+        if (act === 'wSearch') { walletSearch = $('wSearch').value.trim(); return route(); }
+        if (act === 'paySearch') { paySearch = $('paySearch').value.trim(); payKind = $('payKind').value; payStatus = $('payStatus').value; return route(); }
+        if (act === 'payTab') { payTab = val; return route(); }
         btn.disabled = true;
         if (act === 'addPartner') {
           var ph = $('apPhone').value.replace(/\D/g, ''), nm = $('apName').value.trim();
@@ -536,6 +741,40 @@
         } else if (act === 'unassign') {
           await api('/api/admin/bookings/' + id + '/unassign', { method: 'POST' });
           toast('Partner removed. Booking is open again.');
+        } else if (act === 'block') {
+          if (val === '1' && !window.confirm('Block this account? They will not be able to log in.')) { btn.disabled = false; return; }
+          await api('/api/admin/users/' + id + '/block', { method: 'POST', body: { blocked: val === '1' } });
+          toast(val === '1' ? 'Account blocked.' : 'Account unblocked.');
+        } else if (act === 'wallet') {
+          var wa = parseInt($('wAmt').value, 10), wn = $('wNote').value.trim();
+          if (!(wa > 0) || wn.length < 3) { btn.disabled = false; return toast('Enter an amount and a reason.', true); }
+          if (!window.confirm((val === '1' ? 'Add Rs ' : 'Deduct Rs ') + wa + (val === '1' ? ' to' : ' from') + ' this wallet?')) { btn.disabled = false; return; }
+          await api('/api/admin/users/' + id + '/wallet/adjust', { method: 'POST', body: { amount: wa * Number(val), note: wn } });
+          toast('Wallet updated.');
+        } else if (act === 'refund') {
+          var ra = parseInt($('refundAmt').value, 10), rn = $('refundNote').value.trim();
+          if (!(ra > 0)) { btn.disabled = false; return toast('Enter the refund amount.', true); }
+          if (!window.confirm('Refund Rs ' + ra + ' to the customer wallet? This cannot be undone here.')) { btn.disabled = false; return; }
+          var rb = { amount: ra };
+          if (rn) rb.note = rn;
+          await api('/api/admin/bookings/' + id + '/refund', { method: 'POST', body: rb });
+          toast('Refund added to the customer wallet.');
+        } else if (act === 'payout') {
+          if (!window.confirm(val === 'paid' ? 'Confirm you have already sent this money to the partner?' : 'Mark this payout as failed?')) { btn.disabled = false; return; }
+          await api('/api/admin/payouts/' + id, { method: 'POST', body: { status: val } });
+          toast('Payout updated.');
+        } else if (act === 'adjust') {
+          var aa = parseInt($('adjAmt').value, 10), ar = $('adjReason').value.trim();
+          if (!(aa > 0) || ar.length < 3) { btn.disabled = false; return toast('Enter an amount and a reason.', true); }
+          await api('/api/admin/partners/' + id + '/adjustments', { method: 'POST', body: { kind: $('adjKind').value, amount: aa, reason: ar } });
+          toast('Saved. The partner will see it under Earnings.');
+        } else if (act === 'incident') {
+          var note = window.prompt(val === 'resolved' ? 'What was done? (optional note)' : 'Add a note (optional)', '');
+          if (note === null) { btn.disabled = false; return; }
+          var ib = { status: val };
+          if (note.trim()) ib.note = note.trim();
+          await api('/api/admin/incidents/' + id, { method: 'POST', body: ib });
+          toast('Alert updated.');
         } else if (act === 'status') {
           var label = val === 'cancelled' ? 'Cancel this booking?' : 'Mark this booking as no-show?';
           if (!window.confirm(label)) { btn.disabled = false; return; }
@@ -557,10 +796,17 @@
     if (ev.key !== 'Enter') return;
     if (ev.target.id === 'pSearch') { partnerSearch = ev.target.value.trim(); partnerFilter = $('pFilter').value; route(); }
     if (ev.target.id === 'bSearch') { bookingSearch = ev.target.value.trim(); bookingFilter = $('bFilter').value; route(); }
+    if (ev.target.id === 'fSearch') { familySearch = ev.target.value.trim(); familyFilter = $('fFilter').value; route(); }
+    if (ev.target.id === 'wSearch') { walletSearch = ev.target.value.trim(); route(); }
+    if (ev.target.id === 'paySearch') { paySearch = ev.target.value.trim(); payKind = $('payKind').value; payStatus = $('payStatus').value; route(); }
   });
   view.addEventListener('change', function (ev) {
     if (ev.target.id === 'pFilter') { partnerFilter = ev.target.value; partnerSearch = $('pSearch').value.trim(); route(); }
     if (ev.target.id === 'bFilter') { bookingFilter = ev.target.value; bookingSearch = $('bSearch').value.trim(); route(); }
+    if (ev.target.id === 'fFilter') { familyFilter = ev.target.value; familySearch = $('fSearch').value.trim(); route(); }
+    if (ev.target.id === 'payKind' || ev.target.id === 'payStatus') { payKind = $('payKind').value; payStatus = $('payStatus').value; paySearch = $('paySearch').value.trim(); route(); }
+    if (ev.target.id === 'payoutStatus') { payoutStatus = ev.target.value; route(); }
+    if (ev.target.id === 'iStatus') { incidentStatus = ev.target.value; route(); }
   });
 
   // ------------------------------------------------------------------ start

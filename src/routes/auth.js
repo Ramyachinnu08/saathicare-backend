@@ -62,6 +62,7 @@ auth.post('/verify-otp', wrap(async (req, res) => {
   }).parse(req.body);
   await consumeOtp(phone, code);
   const { rows: ex } = await q('SELECT * FROM users WHERE phone=$1', [phone]);
+  if (ex[0]?.blocked) throw new ApiError(403, 'BLOCKED', 'This account is blocked. Please contact SathiCare support.');
   if (partner && ex[0] && ex[0].role === 'family' && ex[0].phone_verified) {
     throw new ApiError(403, 'WRONG_APP', 'This number is a family account. Please use the SathiCare app.');
   }
@@ -84,6 +85,7 @@ auth.post('/login', wrap(async (req, res) => {
   const { rows } = await q('SELECT * FROM users WHERE phone=$1', [phone]);
   const u = rows[0];
   if (!u) throw new ApiError(404, 'NOT_FOUND', 'Mobile number not registered');
+  if (u.blocked) throw new ApiError(403, 'BLOCKED', 'This account is blocked. Please contact SathiCare support.');
   if (!u.password_hash) throw new ApiError(400, 'NO_PASSWORD', 'No password set. Use "Login with OTP" or reset your password.');
   if (!(await bcrypt.compare(password, u.password_hash))) throw new ApiError(401, 'BAD_CREDENTIALS', 'Incorrect password');
   if (!u.phone_verified) { await createOtp(phone); throw new ApiError(403, 'NOT_VERIFIED', 'Mobile not verified. OTP sent - please verify.'); }

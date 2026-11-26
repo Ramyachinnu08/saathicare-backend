@@ -229,3 +229,15 @@ CREATE TABLE IF NOT EXISTS partner_withdrawals (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   paid_at TIMESTAMPTZ
 );
+
+-- ===== Admin panel: block accounts + audit trail of admin actions =====
+ALTER TABLE users ADD COLUMN IF NOT EXISTS blocked BOOLEAN NOT NULL DEFAULT FALSE;
+CREATE TABLE IF NOT EXISTS admin_audit (
+  id         BIGSERIAL PRIMARY KEY,
+  admin_id   UUID REFERENCES users(id) ON DELETE SET NULL,
+  action     TEXT NOT NULL,
+  target_id  TEXT,
+  details    JSONB NOT NULL DEFAULT '{}',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit(created_at DESC);
