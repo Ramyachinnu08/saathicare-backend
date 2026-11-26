@@ -146,6 +146,17 @@ td .sub { color: var(--muted); font-size: 12px; }
 .form-grid label.check input { width: auto; }
 td .actions { flex-wrap: nowrap; gap: 6px; }
 
+/* ---------- part 4 ---------- */
+.stars { color: #fbbf4d; letter-spacing: 1px; white-space: nowrap; }
+.stars .off { color: var(--line); }
+label.inline { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
+label.inline input { width: auto; }
+input[type="date"] { color-scheme: dark; }
+.notes { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; font-size: 13.5px; }
+.notes li { background: var(--panel-2); border-radius: 8px; padding: 8px 10px; }
+.ticket .sub { font-size: 12.5px; margin-top: 2px; }
+td.sub { color: var(--muted); font-size: 12.5px; }
+
 /* ---------- toast ---------- */
 .toast { position: fixed; right: 20px; bottom: 20px; background: #0e182b; border: 1px solid var(--teal); color: var(--text); padding: 12px 16px; border-radius: 12px; z-index: 20; max-width: 360px; }
 .toast.err { border-color: var(--red); }

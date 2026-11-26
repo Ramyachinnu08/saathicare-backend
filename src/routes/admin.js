@@ -9,6 +9,12 @@ import { BOOKING_SELECT, loadBooking } from './bookings.js';
 
 export const admin = Router();
 admin.use(requireAuth, requireRole('admin'));
+// An admin whose access was removed is stopped at once, even if their login token has not expired yet
+admin.use(wrap(async (req, _res, next) => {
+  const { rows } = await q(`SELECT 1 FROM users WHERE id=$1 AND role='admin' AND blocked=FALSE`, [req.user.id]);
+  if (!rows[0]) throw new ApiError(401, 'TOKEN_INVALID', 'Your admin access was removed');
+  next();
+}));
 
 const STATUSES = ['pendingVerification', 'confirmed', 'attendantAssigned', 'enRoute', 'pickedUp', 'atHospital', 'completed', 'rated', 'cancelled', 'noShow'];
 const ACTIVE = `('attendantAssigned','enRoute','pickedUp','atHospital')`;
@@ -898,6 +904,302 @@ admin.delete('/areas/:id', wrap(async (req, res) => {
     const { rows } = await c.query('DELETE FROM service_areas WHERE id=$1 RETURNING city, area', [req.params.id]);
     if (!rows[0]) throw notFound('Area');
     await audit(c, req.user.id, 'area_delete', req.params.id, rows[0]);
+  });
+  res.json({ ok: true });
+}));
+
+
+// =============================================================================================
+// PART 4: reviews, reports, support, announcements, admins + activity log, settings
+// =============================================================================================
+
+// ---------- reviews and ratings ----------
+
+// GET /api/admin/reviews?stars=1..5|low&q=
+admin.get('/reviews', wrap(async (req, res) => {
+  const stars = (req.query.stars ?? '').toString();
+  const search = (req.query.q ?? '').toString().trim();
+  const exact = /^[1-5]$/.test(stars) ? Number(stars) : null;
+  const { rows } = await q(
+    `SELECT b.id, b.code, b.rating, b.rating_note, b.updated_at, b.appointment_time, b.service_type, b.attendant_id,
+            fu.name AS family_name, fu.phone AS family_phone, p.name AS patient_name, au.name AS partner_name, h.name AS hospital_name
+       FROM bookings b JOIN users fu ON fu.id=b.family_id JOIN patients p ON p.id=b.patient_id JOIN hospitals h ON h.id=b.hospital_id
+       LEFT JOIN users au ON au.id=b.attendant_id
+      WHERE b.rating IS NOT NULL
+        AND ($1::int IS NULL OR b.rating=$1) AND ($2::boolean = FALSE OR b.rating<=2)
+        AND ($3 = '' OR b.code ILIKE '%'||$3||'%' OR fu.name ILIKE '%'||$3||'%' OR COALESCE(au.name,'') ILIKE '%'||$3||'%' OR COALESCE(b.rating_note,'') ILIKE '%'||$3||'%')
+      ORDER BY b.updated_at DESC LIMIT 300`,
+    [exact, stars === 'low', search],
+  );
+  const { rows: t } = await q(`SELECT COUNT(*)::int AS total, COALESCE(ROUND(AVG(rating),2),0)::float AS average,
+      COUNT(*) FILTER (WHERE rating<=2)::int AS low, COUNT(*) FILTER (WHERE COALESCE(rating_note,'')<>'')::int AS with_note
+      FROM bookings WHERE rating IS NOT NULL`);
+  const { rows: dist } = await q('SELECT rating, COUNT(*)::int AS count FROM bookings WHERE rating IS NOT NULL GROUP BY rating');
+  const { rows: partners } = await q(`
+    SELECT u.id, u.name, u.phone, COUNT(*)::int AS reviews, ROUND(AVG(b.rating),2)::float AS average, COUNT(*) FILTER (WHERE b.rating<=2)::int AS low
+      FROM bookings b JOIN users u ON u.id=b.attendant_id WHERE b.rating IS NOT NULL
+     GROUP BY u.id ORDER BY average ASC, reviews DESC LIMIT 100`);
+  res.json({
+    summary: { ...t[0], withNote: t[0].with_note, stars: [5, 4, 3, 2, 1].map((n) => ({ stars: n, count: dist.find((d) => d.rating === n)?.count ?? 0 })) },
+    reviews: rows.map((r) => ({ bookingId: r.id, code: r.code, rating: r.rating, note: r.rating_note ?? '', at: r.updated_at, appointmentTime: r.appointment_time,
+      serviceType: r.service_type, familyName: r.family_name, familyPhone: r.family_phone, patientName: r.patient_name,
+      partnerId: r.attendant_id, partnerName: r.partner_name ?? null, hospitalName: r.hospital_name })),
+    partners,
+  });
+}));
+
+// ---------- reports ----------
+
+const IST = `AT TIME ZONE 'Asia/Kolkata'`;
+function reportRange(req) {
+  const ok = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(v ?? '') && !Number.isNaN(Date.parse(v)) ? v : null);
+  const today = new Date(Date.now() + 5.5 * 36e5).toISOString().slice(0, 10);
+  const to = ok(req.query.to?.toString()) ?? today;
+  const from = ok(req.query.from?.toString()) ?? new Date(Date.parse(to) - 29 * 864e5).toISOString().slice(0, 10);
+  if (from > to) throw new ApiError(400, 'BAD_RANGE', 'The "From" date must be before the "To" date');
+  if ((Date.parse(to) - Date.parse(from)) / 864e5 > 366) throw new ApiError(400, 'BAD_RANGE', 'Choose a range of one year or less');
+  return { from, to };
+}
+const IN_RANGE = (col) => `(${col} ${IST})::date BETWEEN $1::date AND $2::date`;
+
+// GET /api/admin/reports?from=YYYY-MM-DD&to=YYYY-MM-DD   (dates are India time, both days included)
+admin.get('/reports', wrap(async (req, res) => {
+  const { from, to } = reportRange(req);
+  const a = [from, to];
+  const share = Number(env.ATTENDANT_SHARE ?? 0.65);
+  const [tot, days, status, service, hosp, partners, people, pay] = await Promise.all([
+    q(`SELECT COUNT(*)::int AS bookings, COUNT(*) FILTER (WHERE status IN ('completed','rated'))::int AS completed,
+              COUNT(*) FILTER (WHERE status IN ('cancelled','noShow'))::int AS cancelled,
+              COALESCE(SUM(amount) FILTER (WHERE status IN ('completed','rated')),0)::int AS completed_value,
+              COALESCE(ROUND(AVG(rating),2),0)::float AS rating
+         FROM bookings WHERE ${IN_RANGE('created_at')}`, a),
+    q(`SELECT to_char(d, 'YYYY-MM-DD') AS day,
+              (SELECT COUNT(*) FROM bookings b WHERE (b.created_at ${IST})::date = d)::int AS count,
+              (SELECT COALESCE(SUM(p.amount),0) FROM payments p WHERE p.status='success' AND p.kind IN ('advance','balance') AND (p.created_at ${IST})::date = d)::int AS collected
+         FROM generate_series($1::date, $2::date, '1 day') d ORDER BY d`, a),
+    q(`SELECT status, COUNT(*)::int AS count FROM bookings WHERE ${IN_RANGE('created_at')} GROUP BY status ORDER BY count DESC`, a),
+    q(`SELECT service_type, COUNT(*)::int AS count, COALESCE(SUM(amount) FILTER (WHERE status IN ('completed','rated')),0)::int AS value
+         FROM bookings WHERE ${IN_RANGE('created_at')} GROUP BY service_type ORDER BY count DESC`, a),
+    q(`SELECT h.name, h.city, COUNT(*)::int AS count FROM bookings b JOIN hospitals h ON h.id=b.hospital_id
+        WHERE ${IN_RANGE('b.created_at')} GROUP BY h.id ORDER BY count DESC, h.name LIMIT 10`, a),
+    q(`SELECT u.id, u.name, COUNT(*)::int AS visits, COUNT(*) FILTER (WHERE b.status IN ('completed','rated'))::int AS completed,
+              COALESCE(SUM(b.amount) FILTER (WHERE b.status IN ('completed','rated')),0)::int AS value, ROUND(AVG(b.rating),2)::float AS rating
+         FROM bookings b JOIN users u ON u.id=b.attendant_id WHERE ${IN_RANGE('b.created_at')} GROUP BY u.id ORDER BY completed DESC, visits DESC LIMIT 10`, a),
+    q(`SELECT COUNT(*) FILTER (WHERE role='family')::int AS customers, COUNT(*) FILTER (WHERE role='attendant')::int AS partners
+         FROM users WHERE ${IN_RANGE('created_at')} AND phone NOT LIKE 'del_%'`, a),
+    q(`SELECT COALESCE(SUM(amount) FILTER (WHERE kind IN ('advance','balance')),0)::int AS collected,
+              COALESCE(SUM(amount) FILTER (WHERE kind='refund'),0)::int AS refunded
+         FROM payments WHERE status='success' AND ${IN_RANGE('created_at')}`, a),
+  ]);
+  const t = tot.rows[0];
+  res.json({
+    from, to,
+    totals: {
+      bookings: t.bookings, completed: t.completed, cancelled: t.cancelled, rating: t.rating,
+      collected: pay.rows[0].collected, refunded: pay.rows[0].refunded,
+      partnerEarnings: Math.round(t.completed_value * share), platformShare: Math.round(t.completed_value * (1 - share)),
+      newCustomers: people.rows[0].customers, newPartners: people.rows[0].partners,
+    },
+    days: days.rows, byStatus: status.rows,
+    byService: service.rows.map((r) => ({ key: r.service_type, name: SERVICE_INFO[r.service_type]?.[0] ?? r.service_type, count: r.count, value: r.value })),
+    byHospital: hosp.rows,
+    topPartners: partners.rows.map((r) => ({ ...r, earned: Math.round(r.value * share) })),
+  });
+}));
+
+// GET /api/admin/reports/export?from=&to=  -> one row per booking (the admin page turns this into a CSV file)
+admin.get('/reports/export', wrap(async (req, res) => {
+  const { from, to } = reportRange(req);
+  const { rows } = await q(
+    `SELECT b.code, b.created_at, b.appointment_time, b.status, b.service_type, b.amount, b.advance_amount, b.payment_status, b.rating,
+            fu.name AS customer, fu.phone AS customer_phone, p.name AS patient, h.name AS hospital, h.city, au.name AS partner
+       FROM bookings b JOIN users fu ON fu.id=b.family_id JOIN patients p ON p.id=b.patient_id JOIN hospitals h ON h.id=b.hospital_id
+       LEFT JOIN users au ON au.id=b.attendant_id
+      WHERE ${IN_RANGE('b.created_at')} ORDER BY b.created_at LIMIT 20000`,
+    [from, to],
+  );
+  await audit({ query: q }, req.user.id, 'report_export', null, { from, to, rows: rows.length });
+  res.json({ from, to, rows });
+}));
+
+// ---------- support tickets ----------
+
+const ticketOut = (t) => ({
+  id: t.id, number: t.number, name: t.name, phone: t.phone, userId: t.user_id ?? null, userRole: t.user_role ?? null,
+  category: t.category, subject: t.subject, status: t.status, priority: t.priority,
+  notes: Array.isArray(t.notes) ? t.notes : [], createdAt: t.created_at, updatedAt: t.updated_at,
+});
+const TICKET_SELECT = `SELECT t.*, u.role AS user_role FROM support_tickets t LEFT JOIN users u ON u.id=t.user_id`;
+const TICKET_CATEGORIES = ['booking', 'payment', 'refund', 'partner', 'app', 'complaint', 'other'];
+
+// GET /api/admin/support?status=open|in_progress|closed|all&q=
+admin.get('/support', wrap(async (req, res) => {
+  const status = (req.query.status ?? 'open').toString();
+  const search = (req.query.q ?? '').toString().trim();
+  const { rows } = await q(
+    `${TICKET_SELECT}
+      WHERE ($1='all' OR t.status=$1 OR ($1='open' AND t.status='in_progress'))
+        AND ($2 = '' OR t.name ILIKE '%'||$2||'%' OR t.phone ILIKE '%'||$2||'%' OR t.subject ILIKE '%'||$2||'%' OR ('T'||t.number::text) ILIKE '%'||$2||'%')
+      ORDER BY (t.status<>'closed') DESC, (t.priority='urgent') DESC, t.updated_at DESC LIMIT 300`,
+    [status, search],
+  );
+  const { rows: c } = await q(`SELECT COUNT(*) FILTER (WHERE status='open')::int AS open, COUNT(*) FILTER (WHERE status='in_progress')::int AS in_progress,
+      COUNT(*) FILTER (WHERE status='closed')::int AS closed, COUNT(*) FILTER (WHERE status<>'closed' AND priority='urgent')::int AS urgent FROM support_tickets`);
+  const { rows: inc } = await q(`SELECT COUNT(*)::int AS n FROM incidents WHERE type='support' AND status<>'resolved'`);
+  res.json({ tickets: rows.map(ticketOut), summary: { open: c[0].open, inProgress: c[0].in_progress, closed: c[0].closed, urgent: c[0].urgent, appRequests: inc[0].n }, categories: TICKET_CATEGORIES });
+}));
+
+// POST /api/admin/support  { phone, name?, category, subject, note?, priority? }  -> log a call, message or complaint
+admin.post('/support', wrap(async (req, res) => {
+  const d = z.object({
+    phone: z.string().regex(/^\+91\d{10}$/, 'Phone must be +91XXXXXXXXXX'), name: z.string().trim().max(100).optional(),
+    category: z.enum(TICKET_CATEGORIES), subject: z.string().trim().min(3).max(200), note: z.string().trim().max(1000).optional(),
+    priority: z.enum(['normal', 'urgent']).default('normal'),
+  }).parse(req.body);
+  const { rows: u } = await q(`SELECT id, name FROM users WHERE phone=$1`, [d.phone]);
+  const { rows: me } = await q('SELECT name FROM users WHERE id=$1', [req.user.id]);
+  const notes = d.note ? [{ by: me[0]?.name ?? 'Admin', text: d.note, at: new Date().toISOString() }] : [];
+  const { rows } = await q(
+    `INSERT INTO support_tickets (user_id, name, phone, category, subject, priority, notes, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
+    [u[0]?.id ?? null, d.name || u[0]?.name || 'Caller', d.phone, d.category, d.subject, d.priority, JSON.stringify(notes), req.user.id],
+  );
+  res.status(201).json({ ticket: ticketOut(rows[0]) });
+}));
+
+// POST /api/admin/support/:id  { status?, note?, priority? }
+admin.post('/support/:id', wrap(async (req, res) => {
+  const d = z.object({ status: z.enum(['open', 'in_progress', 'closed']).optional(), note: z.string().trim().min(1).max(1000).optional(), priority: z.enum(['normal', 'urgent']).optional() })
+    .refine((x) => x.status || x.note || x.priority, 'Nothing to update').parse(req.body);
+  const { rows: me } = await q('SELECT name FROM users WHERE id=$1', [req.user.id]);
+  const entry = d.note ? JSON.stringify([{ by: me[0]?.name ?? 'Admin', text: d.note, at: new Date().toISOString() }]) : null;
+  const { rows } = await q(
+    `UPDATE support_tickets SET status=COALESCE($2::varchar,status), priority=COALESCE($3::varchar,priority),
+            notes=CASE WHEN $4::jsonb IS NULL THEN notes ELSE notes || $4::jsonb END, updated_at=NOW() WHERE id=$1 RETURNING *`,
+    [req.params.id, d.status ?? null, d.priority ?? null, entry],
+  );
+  if (!rows[0]) throw notFound('Ticket');
+  res.json({ ticket: ticketOut(rows[0]) });
+}));
+
+// ---------- announcements (notification management) ----------
+
+// GET /api/admin/announcements
+admin.get('/announcements', wrap(async (_req, res) => {
+  const { rows } = await q(`SELECT a.*, u.name AS by_name FROM announcements a LEFT JOIN users u ON u.id=a.created_by ORDER BY a.created_at DESC LIMIT 200`);
+  const { rows: r } = await q(`SELECT
+      COUNT(*) FILTER (WHERE role='family' AND NOT blocked AND phone NOT LIKE 'del_%')::int AS customers,
+      COUNT(*) FILTER (WHERE role='attendant' AND NOT blocked AND phone NOT LIKE 'del_%')::int AS partners,
+      COUNT(*) FILTER (WHERE fcm_token IS NOT NULL AND role<>'admin')::int AS push_ready FROM users`);
+  res.json({
+    announcements: rows.map((a) => ({ id: a.id, title: a.title, body: a.body, audience: a.audience, byName: a.by_name ?? null, createdAt: a.created_at })),
+    reach: { customers: r[0].customers, partners: r[0].partners, pushReady: r[0].push_ready },
+    pushConfigured: false,
+  });
+}));
+
+// POST /api/admin/announcements  { title, body, audience: all|customers|partners }
+admin.post('/announcements', wrap(async (req, res) => {
+  const d = z.object({ title: z.string().trim().min(3).max(80), body: z.string().trim().min(3).max(500), audience: z.enum(['all', 'customers', 'partners']) }).parse(req.body);
+  const row = await tx(async (c) => {
+    const { rows } = await c.query('INSERT INTO announcements (title, body, audience, created_by) VALUES ($1,$2,$3,$4) RETURNING *', [d.title, d.body, d.audience, req.user.id]);
+    await audit(c, req.user.id, 'announcement_add', rows[0].id, { title: d.title, audience: d.audience });
+    return rows[0];
+  });
+  res.status(201).json({ id: row.id });
+}));
+
+// DELETE /api/admin/announcements/:id
+admin.delete('/announcements/:id', wrap(async (req, res) => {
+  await tx(async (c) => {
+    const { rows } = await c.query('DELETE FROM announcements WHERE id=$1 RETURNING title', [req.params.id]);
+    if (!rows[0]) throw notFound('Announcement');
+    await audit(c, req.user.id, 'announcement_delete', req.params.id, rows[0]);
+  });
+  res.json({ ok: true });
+}));
+
+// ---------- admins and activity log ----------
+
+// GET /api/admin/admins
+admin.get('/admins', wrap(async (req, res) => {
+  const { rows } = await q(`
+    SELECT u.id, u.name, u.phone, u.blocked, u.created_at,
+           (SELECT MAX(created_at) FROM admin_audit a WHERE a.admin_id=u.id) AS last_action,
+           (SELECT COUNT(*) FROM admin_audit a WHERE a.admin_id=u.id)::int AS actions
+      FROM users u WHERE u.role='admin' ORDER BY u.blocked, u.created_at`);
+  res.json({ admins: rows.map((u) => ({ uid: u.id, name: u.name, phone: u.phone, active: !u.blocked, createdAt: u.created_at, lastAction: u.last_action, actions: u.actions, me: u.id === req.user.id })) });
+}));
+
+// POST /api/admin/admins  { name, phone }  -> a new admin. A number that is already a customer or partner cannot be used.
+admin.post('/admins', wrap(async (req, res) => {
+  const d = z.object({ name: z.string().trim().min(2).max(100), phone: z.string().regex(/^\+91\d{10}$/, 'Phone must be +91XXXXXXXXXX') }).parse(req.body);
+  const { rows: ex } = await q('SELECT role FROM users WHERE phone=$1', [d.phone]);
+  if (ex[0]?.role === 'admin') throw new ApiError(409, 'EXISTS', 'This number is already an admin');
+  if (ex[0]) throw new ApiError(409, 'EXISTS', `This number is already a ${ex[0].role === 'attendant' ? 'partner' : 'customer'} account. Use a different mobile number for admin work.`);
+  const row = await tx(async (c) => {
+    const { rows } = await c.query(`INSERT INTO users (phone, name, role, phone_verified) VALUES ($1,$2,'admin',TRUE) RETURNING id`, [d.phone, d.name]);
+    await audit(c, req.user.id, 'admin_add', rows[0].id, { name: d.name, phone: d.phone });
+    return rows[0];
+  });
+  res.status(201).json({ uid: row.id });
+}));
+
+// POST /api/admin/admins/:id/access  { active }  -> remove or give back admin access (never your own, never the last one)
+admin.post('/admins/:id/access', wrap(async (req, res) => {
+  const { active } = z.object({ active: z.boolean() }).parse(req.body);
+  if (req.params.id === req.user.id) throw new ApiError(400, 'SELF', 'You cannot change your own access');
+  await tx(async (c) => {
+    const { rows } = await c.query(`SELECT id FROM users WHERE role='admin' FOR UPDATE`);
+    if (!rows.some((r) => r.id === req.params.id)) throw notFound('Admin');
+    await c.query('UPDATE users SET blocked=$2 WHERE id=$1', [req.params.id, !active]);
+    if (!active) await c.query('UPDATE refresh_tokens SET revoked=TRUE WHERE user_id=$1', [req.params.id]);
+    await audit(c, req.user.id, active ? 'admin_restore' : 'admin_remove', req.params.id, {});
+  });
+  res.json({ ok: true, active });
+}));
+
+// GET /api/admin/audit?admin=&limit=  -> who did what
+admin.get('/audit', wrap(async (req, res) => {
+  const adminId = /^[0-9a-f-]{36}$/i.test(req.query.admin?.toString() ?? '') ? req.query.admin.toString() : null;
+  const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 100, 1), 500);
+  const { rows } = await q(
+    `SELECT a.id, a.action, a.target_id, a.details, a.created_at, u.name AS admin_name FROM admin_audit a LEFT JOIN users u ON u.id=a.admin_id
+      WHERE ($1::uuid IS NULL OR a.admin_id=$1) ORDER BY a.created_at DESC LIMIT $2`,
+    [adminId, limit],
+  );
+  res.json({ log: rows.map((r) => ({ id: r.id, action: r.action, targetId: r.target_id, details: r.details, at: r.created_at, adminName: r.admin_name ?? 'Removed admin' })) });
+}));
+
+// ---------- settings ----------
+
+const businessFields = z.object({
+  companyName: z.string().trim().max(80), supportPhone: z.string().trim().max(20), supportEmail: z.union([z.string().trim().email().max(120), z.literal('')]),
+  supportHours: z.string().trim().max(80), officeAddress: z.string().trim().max(300), emergencyPhone: z.string().trim().max(20),
+});
+
+// GET /api/admin/settings -> business details (editable) + how the server is set up (read only)
+admin.get('/settings', wrap(async (_req, res) => {
+  const { rows } = await q(`SELECT value, updated_at FROM app_settings WHERE key='business'`);
+  const b = rows[0]?.value && typeof rows[0].value === 'object' ? rows[0].value : {};
+  res.json({
+    business: { companyName: b.companyName ?? 'SathiCare', supportPhone: b.supportPhone ?? '', supportEmail: b.supportEmail ?? '', supportHours: b.supportHours ?? '', officeAddress: b.officeAddress ?? '', emergencyPhone: b.emergencyPhone ?? '' },
+    businessUpdatedAt: rows[0]?.updated_at ?? null,
+    system: {
+      mode: env.NODE_ENV, publicUrl: env.PUBLIC_BASE_URL, https: /^https:\/\//i.test(env.PUBLIC_BASE_URL),
+      otpMode: env.OTP_MODE, otpIsDefault: env.OTP_MODE === 'fixed' && env.OTP_FIXED_CODE === '123456',
+      paymentsLive: Boolean(env.RAZORPAY_KEY_ID && env.RAZORPAY_KEY_SECRET), paymentsTestKey: /^rzp_test_/.test(env.RAZORPAY_KEY_ID),
+      prices: env.PRICES, advancePercent: Math.round(env.ADVANCE_RATIO * 100), partnerSharePercent: Math.round(env.ATTENDANT_SHARE * 100),
+    },
+  });
+}));
+
+// POST /api/admin/settings/business
+admin.post('/settings/business', wrap(async (req, res) => {
+  const b = businessFields.parse(req.body);
+  await tx(async (c) => {
+    await c.query(`INSERT INTO app_settings (key, value, updated_at) VALUES ('business',$1,NOW())
+                   ON CONFLICT (key) DO UPDATE SET value=$1, updated_at=NOW()`, [JSON.stringify(b)]);
+    await audit(c, req.user.id, 'settings_business', null, b);
   });
   res.json({ ok: true });
 }));

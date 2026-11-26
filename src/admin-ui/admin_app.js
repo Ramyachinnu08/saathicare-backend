@@ -1,5 +1,5 @@
-/* SathiCare Admin - Parts 1, 2 and 3: login, dashboard, partners, bookings, assignment, patients, payments, wallet, emergency,
-   live tracking, hospitals, services, documents, membership, service areas */
+/* SathiCare Admin - all 20 sections: login, dashboard, partners, bookings, assignment, patients, payments, wallet, emergency,
+   live tracking, hospitals, services, documents, membership, service areas, notifications, reviews, reports, support, admins, settings */
 (function () {
   'use strict';
 
@@ -164,9 +164,9 @@
     ['hospitals', 'Hospital Management', 1], ['services', 'Service Management', 1], ['bookings', 'Booking Management', 1],
     ['assign', 'Partner Assignment', 1], ['live', 'Live Visit Tracking', 1], ['documents', 'Document Management', 1],
     ['payments', 'Payment Management', 1], ['wallet', 'Wallet Management', 1], ['membership', 'Membership Management', 1],
-    ['emergency', 'Emergency Management', 1], ['notifications', 'Notification Management', 4], ['reviews', 'Reviews & Ratings', 4],
-    ['areas', 'Service Areas', 1], ['reports', 'Reports & Analytics', 4], ['support', 'Support Management', 4],
-    ['roles', 'Admin Roles & Permissions', 4], ['settings', 'Settings', 4]
+    ['emergency', 'Emergency Management', 1], ['notifications', 'Notification Management', 1], ['reviews', 'Reviews & Ratings', 1],
+    ['areas', 'Service Areas', 1], ['reports', 'Reports & Analytics', 1], ['support', 'Support Management', 1],
+    ['roles', 'Admin Roles & Permissions', 1], ['settings', 'Settings', 1]
   ];
   function buildNav() {
     $('nav').innerHTML = NAV.map(function (n, i) {
@@ -212,6 +212,12 @@
       else if (page === 'documents') { setActive('documents', 'Document Management'); html = await documentsPage(); }
       else if (page === 'membership') { setActive('membership', 'Membership Management'); html = await membershipPage(); }
       else if (page === 'areas') { setActive('areas', 'Service Areas'); html = await areasPage(); }
+      else if (page === 'notifications') { setActive('notifications', 'Notification Management'); html = await notificationsPage(); }
+      else if (page === 'reviews') { setActive('reviews', 'Reviews & Ratings'); html = await reviewsPage(); }
+      else if (page === 'reports') { setActive('reports', 'Reports & Analytics'); html = await reportsPage(); }
+      else if (page === 'support') { setActive('support', 'Support Management'); html = await supportPage(); }
+      else if (page === 'roles') { setActive('roles', 'Admin Roles & Permissions'); html = await rolesPage(); }
+      else if (page === 'settings') { setActive('settings', 'Settings'); html = await settingsPage(); }
       else { html = soonPage(page); }
       if (my === routeToken) {
         view.innerHTML = html;
@@ -881,6 +887,254 @@
     return s + '</div>';
   }
 
+
+  // =================================================================== PART 4
+  function hbars(items, fmt) {
+    if (!items.length) return '<div class="empty">Nothing in this period.</div>';
+    var max = 1, s = '';
+    items.forEach(function (x) { max = Math.max(max, x.count); });
+    items.forEach(function (x) {
+      s += '<div class="hbar"><div>' + esc(x.label) + '</div><div class="track"><div class="fill" style="width:' + Math.round(100 * x.count / max) + '%"></div></div><div class="n">' + esc(fmt ? fmt(x.count) : x.count) + '</div></div>';
+    });
+    return s;
+  }
+  function starText(n) { return '<span class="stars" aria-label="' + n + ' out of 5 stars">' + '&#9733;'.repeat(n) + '<span class="off">' + '&#9733;'.repeat(5 - n) + '</span></span>'; }
+
+  // ------------------------------------------------------------------ reviews
+  var revStars = '', revSearch = '';
+  async function reviewsPage() {
+    var d = await api('/api/admin/reviews?stars=' + encodeURIComponent(revStars) + '&q=' + encodeURIComponent(revSearch));
+    var t = d.summary;
+    var s = '<div class="cards">' + card('Average rating', t.total ? t.average.toFixed(2) + ' / 5' : '-', 'c-green') + card('Reviews', t.total, '') +
+      card('Low ratings (1 or 2 stars)', t.low, 'c-red') + card('With a written comment', t.withNote, 'c-blue') + '</div>';
+    s += '<div class="grid-2"><div class="panel"><h2>Ratings given</h2>' + hbars(t.stars.map(function (x) { return { label: x.stars + ' star', count: x.count }; })) + '</div>' +
+      '<div class="panel"><h2>Partners by rating (lowest first)</h2>';
+    if (!d.partners.length) s += '<div class="empty">No rated visits yet.</div>';
+    else {
+      s += '<div class="table-wrap"><table style="min-width:0"><thead><tr><th>Partner</th><th>Average</th><th>Reviews</th><th>Low</th></tr></thead><tbody>' +
+        d.partners.slice(0, 8).map(function (p) {
+          return '<tr class="click" data-go="#partner/' + p.id + '"><td><strong>' + esc(p.name) + '</strong><div class="sub">' + esc(p.phone) + '</div></td><td>' + p.average.toFixed(2) + '</td><td>' + p.reviews + '</td><td>' + (p.low ? '<span class="pill red">' + p.low + '</span>' : '0') + '</td></tr>';
+        }).join('') + '</tbody></table></div>';
+    }
+    s += '</div></div><div class="toolbar" style="margin-top:14px"><input id="rSearch" placeholder="Search booking ID, customer, partner or comment" value="' + esc(revSearch) + '">' +
+      '<select id="rStars" aria-label="Filter by stars">' + opt('', 'All ratings', revStars) + opt('low', 'Low only (1-2 stars)', revStars) + opt('5', '5 stars', revStars) + opt('4', '4 stars', revStars) + opt('3', '3 stars', revStars) + opt('2', '2 stars', revStars) + opt('1', '1 star', revStars) + '</select>' +
+      '<button class="btn ghost" data-act="rSearch">Search</button><span class="muted">' + d.reviews.length + ' shown</span></div><div class="panel">';
+    if (!d.reviews.length) return s + '<div class="empty">No reviews found. A review appears after a customer rates a completed visit.</div></div>';
+    s += '<div class="table-wrap"><table><thead><tr><th>Rating</th><th>Comment</th><th>Customer</th><th>Partner</th><th>Booking</th><th>When</th></tr></thead><tbody>' +
+      d.reviews.map(function (r) {
+        return '<tr class="click" data-go="#booking/' + r.bookingId + '"><td>' + starText(r.rating) + '</td><td>' + (r.note ? esc(r.note) : '<span class="muted">No comment</span>') + '</td>' +
+          '<td>' + esc(r.familyName) + '<div class="sub">' + esc(r.familyPhone) + '</div></td><td>' + esc(r.partnerName || '-') + '</td>' +
+          '<td>' + esc(r.code) + '<div class="sub">' + esc(r.hospitalName) + '</div></td><td>' + dt(r.at) + '</td></tr>';
+      }).join('') + '</tbody></table></div><p class="muted" style="margin:10px 0 0">Reviews cannot be edited or removed here, so the ratings stay honest. For a low rating, open the booking and call the customer.</p>';
+    return s + '</div>';
+  }
+
+  // ------------------------------------------------------------------ reports
+  function isoDay(d) { return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
+  var repTo = isoDay(new Date()), repFrom = isoDay(new Date(Date.now() - 29 * 864e5));
+  function dayChart(rows, key, label) {
+    var max = 1, i, n = rows.length;
+    for (i = 0; i < n; i++) max = Math.max(max, rows[i][key]);
+    var W = 760, H = 210, left = 46, bottom = 28, top = 18, bw = (W - left - 10) / n, step = Math.ceil(n / 10);
+    var s = '<svg class="chart" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="' + esc(label) + '">';
+    for (i = 0; i <= 2; i++) {
+      var gy = top + (H - top - bottom) * (i / 2);
+      s += '<line class="grid" x1="' + left + '" x2="' + (W - 10) + '" y1="' + gy + '" y2="' + gy + '"/><text x="4" y="' + (gy + 4) + '">' + Math.round(max * (1 - i / 2)).toLocaleString('en-IN') + '</text>';
+    }
+    for (i = 0; i < n; i++) {
+      var h = (H - top - bottom) * (rows[i][key] / max), x = left + i * bw + bw * 0.15, y = H - bottom - h;
+      s += '<rect x="' + x + '" y="' + y + '" width="' + Math.max(bw * 0.7, 1) + '" height="' + Math.max(h, 1) + '" rx="' + Math.min(4, bw * 0.3) + '" fill="#17b3a3"><title>' + esc(day(rows[i].day + 'T00:00:00') + ': ' + rows[i][key].toLocaleString('en-IN')) + '</title></rect>';
+      if (i % step === 0) s += '<text text-anchor="middle" x="' + (x + bw * 0.35) + '" y="' + (H - 9) + '">' + esc(new Date(rows[i].day + 'T00:00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })) + '</text>';
+    }
+    return s + '</svg>';
+  }
+  async function reportsPage() {
+    var d = await api('/api/admin/reports?from=' + repFrom + '&to=' + repTo);
+    var t = d.totals;
+    var s = '<div class="toolbar"><label class="inline">From <input type="date" id="repFrom" value="' + esc(d.from) + '" max="' + isoDay(new Date()) + '"></label>' +
+      '<label class="inline">To <input type="date" id="repTo" value="' + esc(d.to) + '" max="' + isoDay(new Date()) + '"></label>' +
+      '<button class="btn primary" data-act="repGo">Show report</button>' +
+      '<button class="btn ghost" data-act="repQuick" data-val="7">Last 7 days</button><button class="btn ghost" data-act="repQuick" data-val="30">Last 30 days</button><button class="btn ghost" data-act="repQuick" data-val="90">Last 90 days</button>' +
+      '<div class="spacer"></div><button class="btn ghost" data-act="repExport">Download bookings (Excel CSV)</button></div>';
+    s += '<div class="cards">' + card('Bookings made', t.bookings, '') + card('Completed', t.completed, 'c-green') + card('Cancelled / no-show', t.cancelled, 'c-red') +
+      card('Money collected', rs(t.collected), 'c-green') + card('Refunded', rs(t.refunded), 'c-orange') + card('Partner earnings', rs(t.partnerEarnings), 'c-purple') +
+      card('SathiCare share', rs(t.platformShare), 'c-blue') + card('New customers', t.newCustomers, '') + card('New partners', t.newPartners, '') +
+      card('Average rating', t.rating ? t.rating.toFixed(2) + ' / 5' : '-', 'c-green') + '</div>';
+    s += '<div class="grid-2"><div class="panel"><h2>Bookings per day</h2>' + dayChart(d.days, 'count', 'Bookings per day') + '</div>' +
+      '<div class="panel"><h2>Money collected per day (Rs)</h2>' + dayChart(d.days, 'collected', 'Money collected per day') + '</div></div>';
+    s += '<div class="grid-2"><div class="panel"><h2>Bookings by status</h2>' + hbars(d.byStatus.map(function (x) { return { label: (STATUS[x.status] || [x.status])[0], count: x.count }; })) + '</div>' +
+      '<div class="panel"><h2>Bookings by service</h2>' + hbars(d.byService.map(function (x) { return { label: x.name, count: x.count }; })) + '</div></div>';
+    s += '<div class="grid-2"><div class="panel"><h2>Top hospitals</h2>' + hbars(d.byHospital.map(function (x) { return { label: x.name + ', ' + x.city, count: x.count }; })) + '</div><div class="panel"><h2>Top partners</h2>';
+    if (!d.topPartners.length) s += '<div class="empty">No partner visits in this period.</div>';
+    else {
+      s += '<div class="table-wrap"><table style="min-width:0"><thead><tr><th>Partner</th><th>Visits</th><th>Completed</th><th>Earned</th><th>Rating</th></tr></thead><tbody>' +
+        d.topPartners.map(function (p) { return '<tr class="click" data-go="#partner/' + p.id + '"><td><strong>' + esc(p.name) + '</strong></td><td>' + p.visits + '</td><td>' + p.completed + '</td><td>' + rs(p.earned) + '</td><td>' + (p.rating ? p.rating.toFixed(2) : '-') + '</td></tr>'; }).join('') +
+        '</tbody></table></div>';
+    }
+    s += '</div></div><p class="muted" style="margin-top:12px">Bookings are counted by the day they were made (India time). Money is counted by the day it was paid. Partner earnings and SathiCare share are worked out from completed visits.</p>';
+    return s;
+  }
+  var SVC = { hospitalCompanion: 'Full Hospital Visit', pickupDrop: 'Pickup & Drop Only', hospitalWait: 'Hospital Assistance Only' };
+  function csvCell(v) {
+    var x = v == null ? '' : String(v);
+    if (/^[=+\-@\t\r]/.test(x) && !/^\+\d+$/.test(x)) x = "'" + x;
+    return '"' + x.replace(/"/g, '""') + '"';
+  }
+  async function exportReport() {
+    var d = await api('/api/admin/reports/export?from=' + repFrom + '&to=' + repTo);
+    if (!d.rows.length) return toast('There are no bookings in this period.', true);
+    var head = ['Booking ID', 'Booked on', 'Appointment', 'Status', 'Service', 'Amount', 'Advance', 'Payment', 'Rating', 'Customer', 'Customer mobile', 'Patient', 'Hospital', 'City', 'Partner'];
+    var lines = [head.map(csvCell).join(',')];
+    d.rows.forEach(function (r) {
+      lines.push([r.code, dt(r.created_at), dt(r.appointment_time), (STATUS[r.status] || [r.status])[0], SVC[r.service_type] || r.service_type, r.amount, r.advance_amount, (PAY[r.payment_status] || [r.payment_status])[0], r.rating,
+        r.customer, r.customer_phone, r.patient, r.hospital, r.city, r.partner].map(csvCell).join(','));
+    });
+    var url = URL.createObjectURL(new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' }));
+    var a = document.createElement('a');
+    a.href = url; a.download = 'sathicare-bookings-' + d.from + '-to-' + d.to + '.csv';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
+    toast(d.rows.length + ' booking(s) downloaded.');
+  }
+
+  // ------------------------------------------------------------------ support
+  var supStatus = 'open', supSearch = '', supOpen = null, supNew = false;
+  var TSTATUS = { open: ['Open', 'red'], in_progress: ['In progress', 'orange'], closed: ['Closed', 'green'] };
+  async function supportPage() {
+    var d = await api('/api/admin/support?status=' + supStatus + '&q=' + encodeURIComponent(supSearch));
+    var t = d.summary;
+    var s = '<div class="cards">' + card('Open', t.open, 'c-red') + card('In progress', t.inProgress, 'c-orange') + card('Urgent', t.urgent, 'c-red') + card('Closed', t.closed, 'c-green') +
+      card('Help requests from the apps', t.appRequests, 'c-blue', '#emergency') + '</div>';
+    if (supNew) {
+      s += '<div class="panel"><h2>New ticket</h2><div class="form-grid">' +
+        '<label>Mobile number of the caller<input id="tPhone" inputmode="numeric" maxlength="10" placeholder="10 digit number"></label>' +
+        '<label>Name (optional)<input id="tName" maxlength="100"></label>' +
+        '<label>About<select id="tCat">' + d.categories.map(function (c) { return opt(c, prettyKey(c), 'booking'); }).join('') + '</select></label>' +
+        '<label>How urgent<select id="tPri">' + opt('normal', 'Normal', 'normal') + opt('urgent', 'Urgent', 'normal') + '</select></label>' +
+        '<label class="wide">Problem in one line<input id="tSubject" maxlength="200"></label>' +
+        '<label class="wide">Details (optional)<textarea id="tNote" rows="3" maxlength="1000"></textarea></label></div>' +
+        '<div class="actions" style="margin-top:12px"><button class="btn primary" data-act="tSave">Save ticket</button><button class="btn ghost" data-act="tNewOff">Cancel</button></div></div>';
+    }
+    s += '<div class="toolbar" style="margin-top:14px"><input id="tSearch" placeholder="Search name, mobile, problem or ticket number" value="' + esc(supSearch) + '">' +
+      '<select id="tStatus" aria-label="Ticket status">' + opt('open', 'Open and in progress', supStatus) + opt('closed', 'Closed', supStatus) + opt('all', 'All tickets', supStatus) + '</select>' +
+      '<button class="btn ghost" data-act="tSearch">Search</button><div class="spacer"></div>' + (supNew ? '' : '<button class="btn primary" data-act="tNew">+ New ticket</button>') + '</div>';
+    if (!d.tickets.length) return s + '<div class="panel"><div class="empty">No tickets here. When a customer or partner calls or messages with a problem, click "+ New ticket" to record it.</div></div>';
+    d.tickets.forEach(function (k) {
+      var x = TSTATUS[k.status] || [k.status, ''], open = supOpen === k.id;
+      s += '<div class="panel ticket"><div class="head-row" style="margin-bottom:6px"><strong>T' + k.number + '</strong><span class="pill ' + x[1] + '">' + esc(x[0]) + '</span>' +
+        (k.priority === 'urgent' ? '<span class="pill red">Urgent</span>' : '') + '<span class="pill">' + esc(prettyKey(k.category)) + '</span><div class="spacer"></div><span class="muted">' + dt(k.createdAt) + '</span></div>' +
+        '<div><strong>' + esc(k.subject) + '</strong></div><div class="sub muted">' + esc(k.name) + ' - ' + esc(k.phone) +
+        (k.userId && k.userRole === 'family' ? ' - <a href="#family/' + k.userId + '">open customer</a>' : '') + (k.userId && k.userRole === 'attendant' ? ' - <a href="#partner/' + k.userId + '">open partner</a>' : '') +
+        (k.userId ? '' : ' - not a registered number') + '</div>';
+      if (k.notes.length) s += '<ul class="notes">' + (open ? k.notes : k.notes.slice(-1)).map(function (n) { return '<li><span class="muted">' + esc(n.by) + ', ' + dt(n.at) + ':</span> ' + esc(n.text) + '</li>'; }).join('') + '</ul>';
+      s += '<div class="actions" style="margin-top:10px">';
+      if (open) {
+        s += '<input id="tAdd" placeholder="Write what was done or said" style="max-width:420px" aria-label="Note"><button class="btn ghost small" data-act="tNote" data-id="' + k.id + '">Add note</button>';
+        if (k.status === 'open') s += '<button class="btn ghost small" data-act="tSet" data-id="' + k.id + '" data-val="in_progress">Mark in progress</button>';
+        if (k.status !== 'closed') s += '<button class="btn green small" data-act="tSet" data-id="' + k.id + '" data-val="closed">Close ticket</button>';
+        else s += '<button class="btn ghost small" data-act="tSet" data-id="' + k.id + '" data-val="open">Open again</button>';
+        s += '<button class="btn ghost small" data-act="tPri" data-id="' + k.id + '" data-val="' + (k.priority === 'urgent' ? 'normal' : 'urgent') + '">' + (k.priority === 'urgent' ? 'Not urgent' : 'Mark urgent') + '</button>' +
+          '<button class="btn ghost small" data-act="tOpen" data-id="">Hide</button>';
+      } else {
+        s += '<button class="btn ghost small" data-act="tOpen" data-id="' + k.id + '">Open ticket' + (k.notes.length > 1 ? ' (' + k.notes.length + ' notes)' : '') + '</button>';
+      }
+      s += '</div></div>';
+    });
+    return s;
+  }
+
+  // ------------------------------------------------------------------ notifications (announcements)
+  var AUD = { all: 'Everyone', customers: 'Customers only', partners: 'Partners only' };
+  async function notificationsPage() {
+    var d = await api('/api/admin/announcements');
+    var s = '<div class="cards">' + card('Customers', d.reach.customers, '') + card('Partners', d.reach.partners, 'c-blue') + card('Phones ready for push', d.reach.pushReady, 'c-orange') + card('Announcements saved', d.announcements.length, 'c-green') + '</div>';
+    s += '<div class="note" style="margin-top:14px"><strong>Phones do not receive these yet.</strong> Sending a notification to a phone needs Firebase push to be set up in both apps, which is not done. Until then, this page keeps your announcements ready, with who they are for.</div>';
+    s += '<div class="panel"><h2>Write an announcement</h2><div class="form-grid">' +
+      '<label>Title<input id="nTitle" maxlength="80" placeholder="Service timing change"></label>' +
+      '<label>For<select id="nAud">' + opt('all', AUD.all, 'all') + opt('customers', AUD.customers, 'all') + opt('partners', AUD.partners, 'all') + '</select></label>' +
+      '<label class="wide">Message<textarea id="nBody" rows="3" maxlength="500" placeholder="Write the message here"></textarea></label></div>' +
+      '<div class="actions" style="margin-top:12px"><button class="btn primary" data-act="nSave">Save announcement</button></div></div>';
+    s += '<div class="panel"><h2>Saved announcements</h2>';
+    if (!d.announcements.length) return s + '<div class="empty">No announcements yet.</div></div>';
+    s += '<div class="table-wrap"><table><thead><tr><th>Announcement</th><th>For</th><th>Written by</th><th>When</th><th>Delivery</th><th>Action</th></tr></thead><tbody>' +
+      d.announcements.map(function (a) {
+        return '<tr><td><strong>' + esc(a.title) + '</strong><div class="sub">' + esc(a.body) + '</div></td><td>' + esc(AUD[a.audience] || a.audience) + '</td><td>' + esc(a.byName || '-') + '</td><td>' + dt(a.createdAt) + '</td>' +
+          '<td><span class="pill orange">Not sent to phones</span></td><td><button class="btn red small" data-act="nDel" data-id="' + a.id + '">Delete</button></td></tr>';
+      }).join('') + '</tbody></table></div>';
+    return s + '</div>';
+  }
+
+  // ------------------------------------------------------------------ admins + activity log
+  var ACTIONS = {
+    block_account: 'Blocked an account', unblock_account: 'Unblocked an account', wallet_adjust: 'Changed a wallet', refund: 'Refunded a booking',
+    payout_paid: 'Marked a payout paid', payout_failed: 'Marked a payout failed', partner_adjustment: 'Added a partner bonus or deduction',
+    hospital_add: 'Added a hospital', hospital_edit: 'Changed a hospital', service_on: 'Switched a service on', service_off: 'Switched a service off',
+    document_delete: 'Deleted a document', membership_grant: 'Gave a membership', membership_extend: 'Added membership days', membership_cancel: 'Cancelled a membership',
+    area_add: 'Added a service area', area_edit: 'Changed a service area', area_delete: 'Deleted a service area', report_export: 'Downloaded a report',
+    announcement_add: 'Saved an announcement', announcement_delete: 'Deleted an announcement', admin_add: 'Added an admin', admin_remove: 'Removed an admin',
+    admin_restore: 'Gave admin access back', settings_business: 'Changed business details'
+  };
+  function auditDetail(x) {
+    var d = x.details || {}, out = [];
+    ['name', 'title', 'code', 'city', 'area', 'plan', 'kind', 'from', 'to'].forEach(function (k) { if (d[k] != null && d[k] !== '') out.push(prettyKey(k) + ': ' + d[k]); });
+    if (d.amount != null) out.push('Amount: ' + rs(d.amount));
+    if (d.days != null) out.push('Days: ' + d.days);
+    if (d.reason || d.note) out.push('Reason: ' + (d.reason || d.note));
+    return out.join(' | ');
+  }
+  async function rolesPage() {
+    var r = await Promise.all([api('/api/admin/admins'), api('/api/admin/audit?limit=100')]);
+    var d = r[0], log = r[1].log, active = 0;
+    d.admins.forEach(function (a) { if (a.active) active++; });
+    var s = '<div class="cards">' + card('Admins with access', active, 'c-green') + card('Access removed', d.admins.length - active, 'c-red') + card('Actions recorded', log.length >= 100 ? '100+' : log.length, 'c-blue') + '</div>';
+    s += '<div class="panel"><h2>Admins</h2><div class="table-wrap"><table><thead><tr><th>Admin</th><th>Added</th><th>Last action</th><th>Actions</th><th>Access</th><th></th></tr></thead><tbody>' +
+      d.admins.map(function (a) {
+        return '<tr><td><strong>' + esc(a.name) + '</strong>' + (a.me ? ' <span class="pill teal">You</span>' : '') + '<div class="sub">' + esc(a.phone) + '</div></td><td>' + day(a.createdAt) + '</td>' +
+          '<td>' + (a.lastAction ? dt(a.lastAction) : '-') + '</td><td>' + a.actions + '</td><td>' + (a.active ? '<span class="pill green">Full access</span>' : '<span class="pill red">Removed</span>') + '</td>' +
+          '<td>' + (a.me ? '' : (a.active ? '<button class="btn red small" data-act="admAccess" data-id="' + a.uid + '" data-val="0">Remove access</button>'
+            : '<button class="btn green small" data-act="admAccess" data-id="' + a.uid + '" data-val="1">Give access back</button>')) + '</td></tr>';
+      }).join('') + '</tbody></table></div>' +
+      '<h2 style="margin-top:16px">Add an admin</h2><div class="actions"><input id="admName" placeholder="Full name" maxlength="100" style="max-width:220px" aria-label="Admin name">' +
+      '<input id="admPhone" inputmode="numeric" maxlength="10" placeholder="10 digit mobile number" style="max-width:200px" aria-label="Admin mobile number">' +
+      '<button class="btn primary" data-act="admAdd">Add admin</button></div>' +
+      '<div class="note" style="margin-top:12px">Every admin has <strong>full access</strong> to all 20 sections, including refunds, wallets and adding other admins. Separate roles with limited permissions are not built. ' +
+      'Add only people you fully trust, and use a mobile number that is not already a customer or partner account.</div></div>';
+    s += '<div class="panel"><h2>Activity log (latest 100)</h2>';
+    if (!log.length) return s + '<div class="empty">No admin actions recorded yet.</div></div>';
+    s += '<div class="table-wrap"><table><thead><tr><th>When</th><th>Admin</th><th>What was done</th><th>Details</th></tr></thead><tbody>' +
+      log.map(function (x) { return '<tr><td>' + dt(x.at) + '</td><td>' + esc(x.adminName) + '</td><td>' + esc(ACTIONS[x.action] || prettyKey(x.action)) + '</td><td class="sub">' + esc(auditDetail(x)) + '</td></tr>'; }).join('') +
+      '</tbody></table></div><p class="muted" style="margin:10px 0 0">This log cannot be edited. It records money changes, account blocks, deletions and admin changes.</p>';
+    return s + '</div>';
+  }
+
+  // ------------------------------------------------------------------ settings
+  function okPill(ok, yes, no) { return ok ? '<span class="pill green">' + esc(yes) + '</span>' : '<span class="pill orange">' + esc(no) + '</span>'; }
+  async function settingsPage() {
+    var d = await api('/api/admin/settings');
+    var b = d.business, y = d.system;
+    var s = '<div class="panel"><h2>Business details</h2><div class="form-grid">' +
+      '<label>Company name<input id="sCompany" maxlength="80" value="' + esc(b.companyName) + '"></label>' +
+      '<label>Support phone<input id="sPhone" maxlength="20" value="' + esc(b.supportPhone) + '"></label>' +
+      '<label>Support email<input id="sEmail" maxlength="120" value="' + esc(b.supportEmail) + '"></label>' +
+      '<label>Support hours<input id="sHours" maxlength="80" placeholder="9 AM to 8 PM, all days" value="' + esc(b.supportHours) + '"></label>' +
+      '<label>Emergency phone<input id="sEmergency" maxlength="20" value="' + esc(b.emergencyPhone) + '"></label>' +
+      '<label class="wide">Office address<input id="sAddress" maxlength="300" value="' + esc(b.officeAddress) + '"></label></div>' +
+      '<div class="actions" style="margin-top:12px"><button class="btn primary" data-act="sSave">Save details</button>' + (d.businessUpdatedAt ? '<span class="muted">Last saved ' + dt(d.businessUpdatedAt) + '</span>' : '') + '</div>' +
+      '<p class="muted" style="margin:10px 0 0">These are kept here as your office record. The Help and Support screens in the apps still show the contact details built into the apps.</p></div>';
+    s += '<div class="panel"><h2>System status</h2><dl class="kv">' +
+      '<dt>Server mode</dt><dd>' + okPill(y.mode === 'production', 'Live (production)', 'Test mode: ' + y.mode) + '</dd>' +
+      '<dt>Web address</dt><dd>' + esc(y.publicUrl) + ' ' + okPill(y.https, 'Secure (HTTPS)', 'Not secure (HTTP)') + '</dd>' +
+      '<dt>Login OTP</dt><dd>' + (y.otpMode === 'sms' ? '<span class="pill green">Real SMS</span>' : (y.otpIsDefault ? '<span class="pill red">Fixed code 123456</span> Anyone can log in as any number, including admin. Change it before sharing the app.'
+        : '<span class="pill orange">One fixed code for everyone</span> Fine for testing. Real customers need SMS OTP.')) + '</dd>' +
+      '<dt>Online payments</dt><dd>' + (y.paymentsLive ? (y.paymentsTestKey ? '<span class="pill orange">Razorpay test keys</span> No real money moves.' : '<span class="pill green">Razorpay live</span>')
+        : '<span class="pill orange">Demo mode</span> Razorpay keys are not set, so payments are pretend.') + '</dd>' +
+      '<dt>Phone notifications</dt><dd><span class="pill orange">Not set up</span> Firebase push is not connected.</dd>' +
+      '<dt>Service prices</dt><dd>Full Hospital Visit ' + rs(y.prices.hospitalCompanion) + ', Pickup &amp; Drop ' + rs(y.prices.pickupDrop) + ', Hospital Assistance ' + rs(y.prices.hospitalWait) + '</dd>' +
+      '<dt>Advance at booking</dt><dd>' + y.advancePercent + '%</dd><dt>Partner share</dt><dd>' + y.partnerSharePercent + '%</dd></dl>' +
+      '<p class="muted" style="margin:10px 0 0">These are set on the server (Coolify environment variables and server code) and cannot be changed from this page.</p></div>';
+    return s;
+  }
+
   // ------------------------------------------------------------------ actions (event delegation)
   view.addEventListener('click', async function (ev) {
     var btn = ev.target.closest('[data-act]');
@@ -904,6 +1158,17 @@
         if (act === 'mSearch') { memSearch = $('mSearch').value.trim(); memFilter = $('mFilter').value; return route(); }
         if (act === 'aEdit') { areaEdit = id; await route(); window.scrollTo(0, 0); return; }
         if (act === 'aCancel') { areaEdit = null; return route(); }
+        if (act === 'rSearch') { revSearch = $('rSearch').value.trim(); revStars = $('rStars').value; return route(); }
+        if (act === 'repGo') {
+          if (!$('repFrom').value || !$('repTo').value) return toast('Choose both dates.', true);
+          repFrom = $('repFrom').value; repTo = $('repTo').value; return route();
+        }
+        if (act === 'repQuick') { repTo = isoDay(new Date()); repFrom = isoDay(new Date(Date.now() - (Number(val) - 1) * 864e5)); return route(); }
+        if (act === 'repExport') { btn.disabled = true; try { await exportReport(); } finally { btn.disabled = false; } return; }
+        if (act === 'tSearch') { supSearch = $('tSearch').value.trim(); supStatus = $('tStatus').value; return route(); }
+        if (act === 'tNew') { supNew = true; await route(); window.scrollTo(0, 0); return; }
+        if (act === 'tNewOff') { supNew = false; return route(); }
+        if (act === 'tOpen') { supOpen = id || null; return route(); }
         btn.disabled = true;
         if (act === 'addPartner') {
           var ph = $('apPhone').value.replace(/\D/g, ''), nm = $('apName').value.trim();
@@ -1016,6 +1281,53 @@
           await api('/api/admin/areas/' + id, { method: 'DELETE' });
           if (areaEdit === id) areaEdit = null;
           toast('Area deleted.');
+        } else if (act === 'tSave') {
+          var tp = $('tPhone').value.replace(/\D/g, ''), tsub = $('tSubject').value.trim();
+          if (tp.length !== 10 || tsub.length < 3) { btn.disabled = false; return toast('Enter a 10 digit mobile number and the problem.', true); }
+          var tb = { phone: '+91' + tp, category: $('tCat').value, priority: $('tPri').value, subject: tsub };
+          if ($('tName').value.trim()) tb.name = $('tName').value.trim();
+          if ($('tNote').value.trim()) tb.note = $('tNote').value.trim();
+          await api('/api/admin/support', { method: 'POST', body: tb });
+          supNew = false;
+          toast('Ticket saved.');
+        } else if (act === 'tNote') {
+          var tn = $('tAdd').value.trim();
+          if (!tn) { btn.disabled = false; return toast('Write the note first.', true); }
+          await api('/api/admin/support/' + id, { method: 'POST', body: { note: tn } });
+          toast('Note added.');
+        } else if (act === 'tSet') {
+          var sb = { status: val }, extra = $('tAdd') ? $('tAdd').value.trim() : '';
+          if (extra) sb.note = extra;
+          await api('/api/admin/support/' + id, { method: 'POST', body: sb });
+          toast('Ticket updated.');
+        } else if (act === 'tPri') {
+          await api('/api/admin/support/' + id, { method: 'POST', body: { priority: val } });
+          toast('Ticket updated.');
+        } else if (act === 'nSave') {
+          var nt = $('nTitle').value.trim(), nb = $('nBody').value.trim();
+          if (nt.length < 3 || nb.length < 3) { btn.disabled = false; return toast('Write a title and a message.', true); }
+          await api('/api/admin/announcements', { method: 'POST', body: { title: nt, body: nb, audience: $('nAud').value } });
+          toast('Announcement saved. It is not sent to phones yet.');
+        } else if (act === 'nDel') {
+          if (!window.confirm('Delete this announcement?')) { btn.disabled = false; return; }
+          await api('/api/admin/announcements/' + id, { method: 'DELETE' });
+          toast('Announcement deleted.');
+        } else if (act === 'admAdd') {
+          var an = $('admName').value.trim(), ap = $('admPhone').value.replace(/\D/g, '');
+          if (an.length < 2 || ap.length !== 10) { btn.disabled = false; return toast('Enter the name and a 10 digit mobile number.', true); }
+          if (!window.confirm('Give ' + an + ' (' + ap + ') FULL admin access? They will be able to see all customer data, refund money and add other admins.')) { btn.disabled = false; return; }
+          await api('/api/admin/admins', { method: 'POST', body: { name: an, phone: '+91' + ap } });
+          toast('Admin added. They can log in with this mobile number.');
+        } else if (act === 'admAccess') {
+          if (!window.confirm(val === '1' ? 'Give this person full admin access again?' : 'Remove admin access for this person? They will be logged out at once.')) { btn.disabled = false; return; }
+          await api('/api/admin/admins/' + id + '/access', { method: 'POST', body: { active: val === '1' } });
+          toast(val === '1' ? 'Access given back.' : 'Access removed.');
+        } else if (act === 'sSave') {
+          var se = $('sEmail').value.trim();
+          if (se && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(se)) { btn.disabled = false; return toast('The support email does not look right.', true); }
+          await api('/api/admin/settings/business', { method: 'POST', body: { companyName: $('sCompany').value.trim(), supportPhone: $('sPhone').value.trim(), supportEmail: $('sEmail').value.trim(),
+            supportHours: $('sHours').value.trim(), officeAddress: $('sAddress').value.trim(), emergencyPhone: $('sEmergency').value.trim() } });
+          toast('Business details saved.');
         } else if (act === 'status') {
           var label = val === 'cancelled' ? 'Cancel this booking?' : 'Mark this booking as no-show?';
           if (!window.confirm(label)) { btn.disabled = false; return; }
@@ -1040,6 +1352,8 @@
     if (ev.target.id === 'fSearch') { familySearch = ev.target.value.trim(); familyFilter = $('fFilter').value; route(); }
     if (ev.target.id === 'wSearch') { walletSearch = ev.target.value.trim(); route(); }
     if (ev.target.id === 'hSearch') { hospSearch = ev.target.value.trim(); hospFilter = $('hFilter').value; route(); }
+    if (ev.target.id === 'rSearch') { revSearch = ev.target.value.trim(); revStars = $('rStars').value; route(); }
+    if (ev.target.id === 'tSearch') { supSearch = ev.target.value.trim(); supStatus = $('tStatus').value; route(); }
     if (ev.target.id === 'dSearch') { docSearch = ev.target.value.trim(); docCat = $('dCat').value; route(); }
     if (ev.target.id === 'mSearch') { memSearch = ev.target.value.trim(); memFilter = $('mFilter').value; route(); }
     if (ev.target.id === 'paySearch') { paySearch = ev.target.value.trim(); payKind = $('payKind').value; payStatus = $('payStatus').value; route(); }
@@ -1052,6 +1366,8 @@
     if (ev.target.id === 'payoutStatus') { payoutStatus = ev.target.value; route(); }
     if (ev.target.id === 'iStatus') { incidentStatus = ev.target.value; route(); }
     if (ev.target.id === 'hFilter') { hospFilter = ev.target.value; hospSearch = $('hSearch').value.trim(); route(); }
+    if (ev.target.id === 'rStars') { revStars = ev.target.value; revSearch = $('rSearch').value.trim(); route(); }
+    if (ev.target.id === 'tStatus') { supStatus = ev.target.value; supSearch = $('tSearch').value.trim(); route(); }
     if (ev.target.id === 'dCat') { docCat = ev.target.value; docSearch = $('dSearch').value.trim(); route(); }
     if (ev.target.id === 'mFilter') { memFilter = ev.target.value; memSearch = $('mSearch').value.trim(); route(); }
   });

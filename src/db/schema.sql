@@ -256,3 +256,30 @@ CREATE TABLE IF NOT EXISTS service_areas (
   active     BOOLEAN NOT NULL DEFAULT TRUE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- ===== Admin panel part 4: support tickets + announcements =====
+CREATE SEQUENCE IF NOT EXISTS support_ticket_no START 1001;
+CREATE TABLE IF NOT EXISTS support_tickets (
+  id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  number     INT NOT NULL DEFAULT nextval('support_ticket_no'),
+  user_id    UUID REFERENCES users(id) ON DELETE SET NULL,
+  name       VARCHAR(100) NOT NULL,
+  phone      VARCHAR(16) NOT NULL,
+  category   VARCHAR(20) NOT NULL DEFAULT 'other',
+  subject    VARCHAR(200) NOT NULL,
+  status     VARCHAR(16) NOT NULL DEFAULT 'open' CHECK (status IN ('open','in_progress','closed')),
+  priority   VARCHAR(10) NOT NULL DEFAULT 'normal' CHECK (priority IN ('normal','urgent')),
+  notes      JSONB NOT NULL DEFAULT '[]',
+  created_by UUID REFERENCES users(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_support_status ON support_tickets(status, updated_at DESC);
+CREATE TABLE IF NOT EXISTS announcements (
+  id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  title      VARCHAR(80) NOT NULL,
+  body       TEXT NOT NULL,
+  audience   VARCHAR(12) NOT NULL DEFAULT 'all' CHECK (audience IN ('all','customers','partners')),
+  created_by UUID REFERENCES users(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
