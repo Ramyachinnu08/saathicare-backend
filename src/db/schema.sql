@@ -283,3 +283,10 @@ CREATE TABLE IF NOT EXISTS announcements (
   created_by UUID REFERENCES users(id) ON DELETE SET NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- ===== Booking price breakdown (worked out on the server) =====
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS coupon VARCHAR(20);
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS discount INT NOT NULL DEFAULT 0;
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS charges JSONB;
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS hospital_notes TEXT;
+CREATE INDEX IF NOT EXISTS idx_payments_order ON payments(booking_id, razorpay_order_id);

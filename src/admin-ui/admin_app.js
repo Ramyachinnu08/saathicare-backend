@@ -785,16 +785,25 @@
     d.services.forEach(function (x) { total += x.total; collected += x.collected; });
     var s = '<div class="cards">' + card('Services', d.services.length, '') + card('Bookings', total, 'c-blue') + card('Money collected', rs(collected), 'c-green') +
       card('Advance taken at booking', d.advancePercent + '%', 'c-orange') + card('Partner share', d.partnerSharePercent + '%', 'c-purple') + '</div>';
-    s += '<div class="panel"><div class="table-wrap"><table><thead><tr><th>Service</th><th>Price</th><th>Advance</th><th>Partner earns</th><th>Bookings</th><th>Collected</th><th>Status</th><th>Action</th></tr></thead><tbody>' +
+    s += '<div class="panel"><h2>Service groups</h2><div class="table-wrap"><table><thead><tr><th>Group</th><th>Bookings</th><th>Collected</th><th>Status</th><th>Action</th></tr></thead><tbody>' +
       d.services.map(function (x) {
-        return '<tr><td><strong>' + esc(x.name) + '</strong><div class="sub">' + esc(x.description) + '</div></td><td><strong>' + rs(x.price) + '</strong></td><td>' + rs(x.advance) + '</td><td>' + rs(x.partnerEarning) + '</td>' +
+        return '<tr><td><strong>' + esc(x.name) + '</strong><div class="sub">' + esc(x.description) + '</div></td>' +
           '<td>' + x.total + '<div class="sub">' + x.completed + ' completed, ' + x.cancelled + ' cancelled</div></td><td>' + rs(x.collected) + '</td>' +
           '<td>' + (x.enabled ? '<span class="pill green">On</span>' : '<span class="pill red">Off</span>') + '</td>' +
           '<td>' + (x.enabled ? '<button class="btn red small" data-act="svc" data-id="' + x.key + '" data-val="0">Switch off</button>'
             : '<button class="btn green small" data-act="svc" data-id="' + x.key + '" data-val="1">Switch on</button>') + '</td></tr>';
       }).join('') + '</tbody></table></div>' +
-      '<div class="note" style="margin-top:12px"><strong>Switch off</strong> stops new bookings of that service right away: the customer sees "This service is not available right now". ' +
-      'Bookings already made are not changed.<br><strong>Prices</strong> are shown here for reference. They are built into the patient app and the server, so changing a price needs an app update.</div></div>';
+      '<div class="note" style="margin-top:12px"><strong>Switch off</strong> stops new bookings in that group right away: the customer sees "This service is not available right now". ' +
+      'Bookings already made are not changed.</div></div>';
+    s += '<div class="panel"><h2>Price list</h2><div class="table-wrap"><table style="min-width:0"><thead><tr><th>Service the customer can choose</th><th>Price</th><th>Times booked</th></tr></thead><tbody>' +
+      (d.priceList || []).map(function (x) { return '<tr><td>' + esc(x.name) + '</td><td><strong>' + rs(x.price) + '</strong></td><td>' + x.bookings + '</td></tr>'; }).join('') +
+      '<tr><td>Travel charge <span class="muted">(added when the booking includes pickup)</span></td><td><strong>' + rs(d.travelCharge) + '</strong></td><td>-</td></tr>' +
+      '<tr><td>Handling charge <span class="muted">(added to every booking)</span></td><td><strong>' + rs(d.handlingCharge) + '</strong></td><td>-</td></tr>' +
+      '</tbody></table></div>' +
+      '<h2 style="margin-top:16px">Coupons</h2><div class="table-wrap"><table style="min-width:0"><thead><tr><th>Code</th><th>What it gives</th></tr></thead><tbody>' +
+      (d.coupons || []).map(function (x) { return '<tr><td><strong>' + esc(x.code) + '</strong></td><td>' + esc(x.what) + '</td></tr>'; }).join('') + '</tbody></table></div>' +
+      '<div class="note" style="margin-top:12px">A booking total = chosen services + travel charge + handling charge - coupon. The customer pays ' + d.advancePercent + '% when booking and the rest after the visit. ' +
+      'The server works out this total itself and refuses a booking if the app showed a different amount. Prices and coupons are the same in the patient app, so changing them needs an app update.</div></div>';
     return s;
   }
 

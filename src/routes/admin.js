@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import { SERVICE_ITEMS, TRAVEL_CHARGE, HANDLING_CHARGE, COUPONS } from '../lib/pricing.js';
 import { q, tx } from '../db/pool.js';
 import { env } from '../config.js';
 import { ApiError, wrap, notFound } from '../lib/errors.js';
@@ -714,7 +715,13 @@ admin.get('/services', wrap(async (_req, res) => {
       total: r.total ?? 0, completed: r.completed ?? 0, cancelled: r.cancelled ?? 0, collected: r.collected ?? 0,
     };
   });
-  res.json({ services, advancePercent: Math.round(env.ADVANCE_RATIO * 100), partnerSharePercent: Math.round(env.ATTENDANT_SHARE * 100) });
+  const { rows: used } = await q(`SELECT x AS key, COUNT(*)::int AS n FROM bookings b, jsonb_array_elements_text(b.services) x GROUP BY x`);
+  res.json({
+    services, advancePercent: Math.round(env.ADVANCE_RATIO * 100), partnerSharePercent: Math.round(env.ATTENDANT_SHARE * 100),
+    priceList: SERVICE_ITEMS.map(([key, name, price]) => ({ key, name, price, bookings: used.find((u) => u.key === key)?.n ?? 0 })),
+    travelCharge: TRAVEL_CHARGE, handlingCharge: HANDLING_CHARGE,
+    coupons: Object.entries(COUPONS).map(([code, what]) => ({ code, what })),
+  });
 }));
 
 // POST /api/admin/services/:key  { enabled }  -> switched-off services cannot be booked

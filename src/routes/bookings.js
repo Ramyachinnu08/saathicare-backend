@@ -7,6 +7,7 @@ import { ApiError, wrap, notFound } from '../lib/errors.js';
 import { bookingOut, DEFAULT_STEPS } from '../lib/mappers.js';
 import { requireAuth } from '../middleware/auth.js';
 import { createOrder, verifySignature } from '../lib/razorpay.js';
+import { SERVICE_KEYS, serviceTypeFor, charges, couponDiscount } from '../lib/pricing.js';
 
 export const bookings = Router();
 bookings.use(requireAuth);
@@ -41,6 +42,13 @@ const createSchema = z.object({
   proofUrl: z.string().url().optional().nullable(),
   identityType: z.enum(['gov', 'hosp', 'other']).optional().nullable(),
   identityUrl: z.string().url().optional().nullable(),
+  // sent by the patient app
+  services: z.array(z.enum(SERVICE_KEYS)).max(SERVICE_KEYS.length).optional().default([]),
+  pickupTime: z.string().datetime({ offset: true }).optional().nullable(),
+  instructions: z.string().max(1000).optional().default(''),
+  notes: z.string().max(1000).optional().default(''),
+  coupon: z.string().max(20).optional().default(''),
+  clientAmount: z.number().int().nonnegative().optional().nullable(),
 });
 
 const genCode = () => 'SC' + crypto.randomInt(100000, 999999);
@@ -54,23 +62,47 @@ bookings.post('/', wrap(async (req, res) => {
 
   // Admin can switch a service off (Admin panel > Service Management)
   const { rows: sv } = await q(`SELECT value FROM app_settings WHERE key='services'`);
+
+  // ---- amount: always worked out here, never taken from the app ----
+  const services = [...new Set(d.services)];
+  let amount, discount = 0, coupon = '', breakdown = null;
+  if (services.length) {
+    d.serviceType = serviceTypeFor(services);
+    breakdown = charges(services);
+    const [{ rows: prev }, { rows: mem }] = await Promise.all([
+      q(`SELECT 1 FROM bookings WHERE family_id=$1 AND status NOT IN ('cancelled') LIMIT 1`, [req.user.id]),
+      q(`SELECT value FROM user_data WHERE user_id=$1 AND key='membership'`, [req.user.id]),
+    ]);
+    const m = mem[0]?.value;
+    const memberPlan = m && typeof m === 'object' && m.plan && m.expiry && new Date(m.expiry) > new Date() ? m.plan : '';
+    const c = couponDiscount(d.coupon, breakdown.subtotal, { firstBooking: !prev[0], memberPlan });
+    if (c.error) throw new ApiError(400, 'COUPON_INVALID', c.error);
+    coupon = c.code; discount = c.discount;
+    amount = Math.max(breakdown.subtotal - discount, 0);
+  } else {
+    amount = env.PRICES[d.serviceType]; // older clients that do not send a services list
+  }
+  if (d.clientAmount != null && d.clientAmount !== amount) {
+    throw new ApiError(409, 'PRICE_MISMATCH', `The amount shown in the app (Rs ${d.clientAmount}) does not match the current price (Rs ${amount}). Please update the app and try again.`);
+  }
   if (sv[0]?.value?.[d.serviceType]?.enabled === false) {
     throw new ApiError(400, 'SERVICE_OFF', 'This service is not available right now. Please choose another service.');
   }
-
-  const amount = env.PRICES[d.serviceType];
   const advance = Math.round(amount * env.ADVANCE_RATIO);
   const appt = new Date(d.appointmentTime);
-  const pickup = new Date(appt.getTime() - 90 * 60e3);
+  const chosenPickup = d.pickupTime ? new Date(d.pickupTime) : null;
+  const pickup = chosenPickup && chosenPickup < appt ? chosenPickup : new Date(appt.getTime() - 90 * 60e3);
 
   const id = await tx(async (c) => {
     const { rows } = await c.query(
       `INSERT INTO bookings (code,family_id,patient_id,hospital_id,service_type,department,appointment_time,pickup_time,
-         pickup_address,return_address,pickup_lat,pickup_lng,proof_url,identity_type,identity_url,amount,advance_amount)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING id`,
+         pickup_address,return_address,pickup_lat,pickup_lng,proof_url,identity_type,identity_url,amount,advance_amount,
+         services,instructions,hospital_notes,coupon,discount,charges)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23) RETURNING id`,
       [genCode(), req.user.id, d.patientId, d.hospitalId, d.serviceType, d.department, appt, pickup,
        d.pickupAddress, d.returnAddress || d.pickupAddress, d.pickupLat, d.pickupLng,
-       d.proofUrl ?? null, d.identityType ?? null, d.identityUrl ?? null, amount, advance],
+       d.proofUrl ?? null, d.identityType ?? null, d.identityUrl ?? null, amount, advance,
+       JSON.stringify(services), d.instructions || null, d.notes || null, coupon || null, discount, breakdown ? JSON.stringify(breakdown) : null],
     );
     const bid = rows[0].id;
     const steps = d.serviceType === 'pickupDrop'
@@ -131,27 +163,71 @@ bookings.get('/:id/service-otp', wrap(async (req, res) => {
   res.json({ otp, expiresAt: expires, verified: !!b.service_started_at, serviceStartedAt: b.service_started_at, status: b.status });
 }));
 
+// ---------- payments: 50% advance at booking, the rest ("balance") after the visit ----------
+
+const payBody = z.object({
+  paymentId: z.string().min(1).max(64), orderId: z.string().min(1).max(64), signature: z.string().max(200).optional().default(''), method: z.string().max(16).optional().nullable(),
+});
+
+async function startPayment(b, kind, amount) {
+  const order = await createOrder(amount, `${b.code}-${kind}`);
+  await q(`INSERT INTO payments (booking_id,amount,kind,razorpay_order_id) VALUES ($1,$2,$3,$4)`, [b.id, amount, kind, order.id]);
+  return { orderId: order.id, amount, currency: 'INR', keyId: env.RAZORPAY_KEY_ID, demo: order.demo === true };
+}
+
+// The order must be one we created for THIS booking and this kind of payment, and still unpaid.
+async function finishPayment(b, kind, body, apply) {
+  const { rows } = await q(`SELECT id, status FROM payments WHERE booking_id=$1 AND razorpay_order_id=$2 AND kind=$3`, [b.id, body.orderId, kind]);
+  if (!rows[0]) throw new ApiError(400, 'ORDER_UNKNOWN', 'This payment does not belong to this booking');
+  if (rows[0].status === 'success') return; // already recorded, nothing more to do
+  if (!verifySignature(body.orderId, body.paymentId, body.signature)) throw new ApiError(400, 'SIGNATURE_INVALID', 'Payment verification failed');
+  await tx(async (c) => {
+    await apply(c);
+    await c.query(`UPDATE payments SET status='success', razorpay_payment_id=$2, method=$3 WHERE id=$1`, [rows[0].id, body.paymentId, body.method ?? null]);
+  });
+}
+
 bookings.post('/:id/payment/order', wrap(async (req, res) => {
   const b = await loadBooking(req.params.id);
   if (!b || b.familyUid !== req.user.id) throw notFound('Booking');
   if (b.paymentStatus !== 'pending') throw new ApiError(400, 'ALREADY_PAID', 'Advance already paid');
-  const order = await createOrder(b.advanceAmount, b.code);
-  await q('UPDATE bookings SET razorpay_order_id=$2 WHERE id=$1', [b.id, order.id]);
-  await q(`INSERT INTO payments (booking_id,amount,kind,razorpay_order_id) VALUES ($1,$2,'advance',$3)`, [b.id, b.advanceAmount, order.id]);
-  res.json({ orderId: order.id, amount: b.advanceAmount, currency: 'INR', keyId: env.RAZORPAY_KEY_ID, demo: order.demo === true });
+  if (['cancelled', 'noShow'].includes(b.status)) throw new ApiError(400, 'CANCELLED', 'This booking is cancelled');
+  const out = await startPayment(b, 'advance', b.advanceAmount);
+  await q('UPDATE bookings SET razorpay_order_id=$2 WHERE id=$1', [b.id, out.orderId]);
+  res.json(out);
 }));
 
 bookings.post('/:id/payment/verify', wrap(async (req, res) => {
-  const { paymentId, orderId, signature, method } = z.object({
-    paymentId: z.string(), orderId: z.string(), signature: z.string().optional().default(''), method: z.string().optional(),
-  }).parse(req.body);
+  const body = payBody.parse(req.body);
   const b = await loadBooking(req.params.id);
   if (!b || b.familyUid !== req.user.id) throw notFound('Booking');
-  if (!verifySignature(orderId, paymentId, signature)) throw new ApiError(400, 'SIGNATURE_INVALID', 'Payment verification failed');
-  await tx(async (c) => {
-    await c.query(`UPDATE bookings SET payment_status='advance_paid', status='confirmed', razorpay_payment_id=$2, updated_at=NOW() WHERE id=$1`, [b.id, paymentId]);
-    await c.query(`UPDATE payments SET status='success', razorpay_payment_id=$2, method=$3 WHERE booking_id=$1 AND razorpay_order_id=$4`, [b.id, paymentId, method ?? null, orderId]);
-  });
+  await finishPayment(b, 'advance', body, (c) => c.query(
+    `UPDATE bookings SET payment_status='advance_paid', status=CASE WHEN status='pendingVerification' THEN 'confirmed' ELSE status END,
+            razorpay_payment_id=$2, updated_at=NOW() WHERE id=$1 AND payment_status='pending'`, [b.id, body.paymentId]));
+  res.json({ booking: await loadBooking(b.id) });
+}));
+
+// Balance = amount - advance. It can be paid once the visit is completed.
+bookings.post('/:id/payment/balance/order', wrap(async (req, res) => {
+  const b = await loadBooking(req.params.id);
+  if (!b || b.familyUid !== req.user.id) throw notFound('Booking');
+  if (b.paymentStatus === 'paid') throw new ApiError(400, 'ALREADY_PAID', 'This booking is already fully paid');
+  if (b.paymentStatus !== 'advance_paid') throw new ApiError(400, 'NOT_DUE', 'There is no balance to pay for this booking');
+  if (!['completed', 'rated'].includes(b.status)) throw new ApiError(400, 'NOT_COMPLETED', 'The balance can be paid after the visit is completed');
+  const balance = b.amount - b.advanceAmount;
+  if (balance <= 0) {
+    await q(`UPDATE bookings SET payment_status='paid', updated_at=NOW() WHERE id=$1`, [b.id]);
+    return res.json({ orderId: null, amount: 0, currency: 'INR', nothingDue: true });
+  }
+  res.json(await startPayment(b, 'balance', balance));
+}));
+
+bookings.post('/:id/payment/balance/verify', wrap(async (req, res) => {
+  const body = payBody.parse(req.body);
+  const b = await loadBooking(req.params.id);
+  if (!b || b.familyUid !== req.user.id) throw notFound('Booking');
+  await finishPayment(b, 'balance', body, (c) => c.query(
+    `UPDATE bookings SET payment_status='paid', updated_at=NOW() WHERE id=$1 AND payment_status='advance_paid'`, [b.id]));
   res.json({ booking: await loadBooking(b.id) });
 }));
 
