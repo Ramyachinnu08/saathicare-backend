@@ -112,10 +112,24 @@
     $('login').classList.remove('hidden');
     $('loginMsg').textContent = msg || '';
   }
-  function showApp() {
+  // My admin role, from the server. The server checks every request too; this only decides which sections to show.
+  var me = { role: 'support', label: '', can: [] };
+  function can(perm) { return me.can.indexOf('*') >= 0 || me.can.indexOf(perm) >= 0; }
+  var PAGE_NEEDS = {
+    dashboard: 'view.ops', patients: 'view.ops', family: 'view.ops', partners: 'view.ops', partner: 'view.ops', hospitals: 'view.ops', services: 'view.ops',
+    bookings: 'view.ops', booking: 'view.ops', assign: 'ops.bookings', live: 'view.ops', documents: 'view.documents', payments: 'view.money',
+    wallet: 'view.money', membership: 'view.money', emergency: 'view.ops', notifications: 'view.ops', reviews: 'view.ops', areas: 'view.ops',
+    reports: 'view.money', support: 'view.ops', roles: 'owner', settings: 'owner'
+  };
+  function pageAllowed(page) { var need = PAGE_NEEDS[page]; return !need || can(need); }
+  async function showApp() {
     $('login').classList.add('hidden');
     $('app').classList.remove('hidden');
     $('who').textContent = session.user.name + ' (' + session.user.phone + ')';
+    try {
+      me = await api('/api/admin/me');
+      $('who').textContent = session.user.name + ' - ' + me.label;
+    } catch (e) { me = { role: 'support', label: '', can: [] }; }
     buildNav();
     route();
   }
@@ -170,6 +184,7 @@
   ];
   function buildNav() {
     $('nav').innerHTML = NAV.map(function (n, i) {
+      if (!pageAllowed(n[0])) return '';
       var no = (i + 1 < 10 ? '0' : '') + (i + 1);
       return '<a class="nav-item" data-page="' + n[0] + '" href="#' + n[0] + '"><span class="no">' + no + '</span>' + esc(n[1]) +
         (n[2] > 1 ? '<span class="soon">Part ' + n[2] + '</span>' : '') + '</a>';
@@ -195,7 +210,11 @@
     if (!(page === 'live' && view.querySelector('.live-grid'))) loading();
     try {
       var html;
-      if (page === 'dashboard') { setActive('dashboard', 'Dashboard'); html = await dashboardPage(); }
+      if (!pageAllowed(page)) {
+        $('pageTitle').textContent = 'Not available';
+        html = '<div class="panel"><h2>This section is not part of your role</h2><p class="muted">You are logged in as <strong>' + esc(me.label) + '</strong>. Ask an Owner admin if you need this section.</p></div>';
+      }
+      else if (page === 'dashboard') { setActive('dashboard', 'Dashboard'); html = await dashboardPage(); }
       else if (page === 'partners') { setActive('partners', 'Partner Management'); html = await partnersPage(); }
       else if (page === 'partner' && id) { setActive('partners', 'Partner Details'); html = await partnerPage(id); }
       else if (page === 'bookings') { setActive('bookings', 'Booking Management'); html = await bookingsPage(); }
@@ -1089,12 +1108,12 @@
     document_delete: 'Deleted a document', membership_grant: 'Gave a membership', membership_extend: 'Added membership days', membership_cancel: 'Cancelled a membership',
     area_add: 'Added a service area', area_edit: 'Changed a service area', area_delete: 'Deleted a service area', report_export: 'Downloaded a report',
     announcement_add: 'Saved an announcement', announcement_delete: 'Deleted an announcement', admin_add: 'Added an admin', admin_remove: 'Removed an admin',
-    admin_restore: 'Gave admin access back', settings_business: 'Changed business details', prices_change: 'Changed prices'
+    admin_restore: 'Gave admin access back', admin_role: 'Changed an admin role', settings_business: 'Changed business details', prices_change: 'Changed prices'
   };
   function auditDetail(x) {
     var d = x.details || {}, out = [];
     if (x.action === 'prices_change') return Object.keys(d).map(function (k) { return prettyKey(k) + ': Rs ' + d[k]; }).join(' | ');
-    ['name', 'title', 'code', 'city', 'area', 'plan', 'kind', 'from', 'to'].forEach(function (k) { if (d[k] != null && d[k] !== '') out.push(prettyKey(k) + ': ' + d[k]); });
+    ['name', 'title', 'code', 'city', 'area', 'plan', 'kind', 'role', 'from', 'to'].forEach(function (k) { if (d[k] != null && d[k] !== '') out.push(prettyKey(k) + ': ' + d[k]); });
     if (d.amount != null) out.push('Amount: ' + rs(d.amount));
     if (d.days != null) out.push('Days: ' + d.days);
     if (d.reason || d.note) out.push('Reason: ' + (d.reason || d.note));
@@ -1105,18 +1124,29 @@
     var d = r[0], log = r[1].log, active = 0;
     d.admins.forEach(function (a) { if (a.active) active++; });
     var s = '<div class="cards">' + card('Admins with access', active, 'c-green') + card('Access removed', d.admins.length - active, 'c-red') + card('Actions recorded', log.length >= 100 ? '100+' : log.length, 'c-blue') + '</div>';
-    s += '<div class="panel"><h2>Admins</h2><div class="table-wrap"><table><thead><tr><th>Admin</th><th>Added</th><th>Last action</th><th>Actions</th><th>Access</th><th></th></tr></thead><tbody>' +
+    var roleName = {};
+    d.roles.forEach(function (r) { roleName[r.key] = r.label; });
+    var roleSelect = function (id, current, attrs) {
+      return '<select ' + attrs + ' aria-label="Role">' + d.roles.map(function (r) { return opt(r.key, r.label, current); }).join('') + '</select>';
+    };
+    s += '<div class="panel"><h2>Admins</h2><div class="table-wrap"><table><thead><tr><th>Admin</th><th>Role</th><th>Added</th><th>Last action</th><th>Actions</th><th>Access</th><th></th></tr></thead><tbody>' +
       d.admins.map(function (a) {
-        return '<tr><td><strong>' + esc(a.name) + '</strong>' + (a.me ? ' <span class="pill teal">You</span>' : '') + '<div class="sub">' + esc(a.phone) + '</div></td><td>' + day(a.createdAt) + '</td>' +
-          '<td>' + (a.lastAction ? dt(a.lastAction) : '-') + '</td><td>' + a.actions + '</td><td>' + (a.active ? '<span class="pill green">Full access</span>' : '<span class="pill red">Removed</span>') + '</td>' +
+        return '<tr><td><strong>' + esc(a.name) + '</strong>' + (a.me ? ' <span class="pill teal">You</span>' : '') + '<div class="sub">' + esc(a.phone) + '</div></td>' +
+          '<td>' + (a.me || !a.active ? esc(roleName[a.role] || a.role) : roleSelect('', a.role, 'data-role-for="' + a.uid + '"')) + '</td><td>' + day(a.createdAt) + '</td>' +
+          '<td>' + (a.lastAction ? dt(a.lastAction) : '-') + '</td><td>' + a.actions + '</td><td>' + (a.active ? '<span class="pill green">Active</span>' : '<span class="pill red">Removed</span>') + '</td>' +
           '<td>' + (a.me ? '' : (a.active ? '<button class="btn red small" data-act="admAccess" data-id="' + a.uid + '" data-val="0">Remove access</button>'
             : '<button class="btn green small" data-act="admAccess" data-id="' + a.uid + '" data-val="1">Give access back</button>')) + '</td></tr>';
       }).join('') + '</tbody></table></div>' +
+      '<p class="muted" style="margin:8px 0 0">To change a role, choose it in the Role column. You cannot change your own role, so there is always one Owner.</p>' +
       '<h2 style="margin-top:16px">Add an admin</h2><div class="actions"><input id="admName" placeholder="Full name" maxlength="100" style="max-width:220px" aria-label="Admin name">' +
       '<input id="admPhone" inputmode="numeric" maxlength="10" placeholder="10 digit mobile number" style="max-width:200px" aria-label="Admin mobile number">' +
+      roleSelect('admRole', 'support', 'id="admRole" style="max-width:220px"') +
       '<button class="btn primary" data-act="admAdd">Add admin</button></div>' +
-      '<div class="note" style="margin-top:12px">Every admin has <strong>full access</strong> to all 20 sections, including refunds, wallets and adding other admins. Separate roles with limited permissions are not built. ' +
-      'Add only people you fully trust, and use a mobile number that is not already a customer or partner account.</div></div>';
+      '<p class="muted" style="margin:8px 0 0">Use a mobile number that is not already a customer or partner account.</p></div>';
+    s += '<div class="panel"><h2>What each role can do</h2><div class="table-wrap"><table style="min-width:0"><thead><tr><th>Role</th><th>What it can do</th></tr></thead><tbody>' +
+      d.roles.map(function (r) { return '<tr><td><strong>' + esc(r.label) + '</strong></td><td>' + esc(r.about) + '</td></tr>'; }).join('') +
+      '</tbody></table></div><div class="note" style="margin-top:12px">Only an <strong>Owner</strong> can add or remove admins, change settings, block accounts, delete documents and switch services on or off. ' +
+      'Each admin sees only the sections of their role, and the server refuses anything outside it. Give each person the smallest role that lets them do their job.</div></div>';
     s += '<div class="panel"><h2>Activity log (latest 100)</h2>';
     if (!log.length) return s + '<div class="empty">No admin actions recorded yet.</div></div>';
     s += '<div class="table-wrap"><table><thead><tr><th>When</th><th>Admin</th><th>What was done</th><th>Details</th></tr></thead><tbody>' +
@@ -1342,11 +1372,12 @@
         } else if (act === 'admAdd') {
           var an = $('admName').value.trim(), ap = $('admPhone').value.replace(/\D/g, '');
           if (an.length < 2 || ap.length !== 10) { btn.disabled = false; return toast('Enter the name and a 10 digit mobile number.', true); }
-          if (!window.confirm('Give ' + an + ' (' + ap + ') FULL admin access? They will be able to see all customer data, refund money and add other admins.')) { btn.disabled = false; return; }
-          await api('/api/admin/admins', { method: 'POST', body: { name: an, phone: '+91' + ap } });
+          var ar = $('admRole').value, arName = $('admRole').options[$('admRole').selectedIndex].text;
+          if (!window.confirm('Add ' + an + ' (' + ap + ') as "' + arName + '"?' + (ar === 'super' ? ' An Owner can see all customer data, refund money and add or remove other admins.' : ''))) { btn.disabled = false; return; }
+          await api('/api/admin/admins', { method: 'POST', body: { name: an, phone: '+91' + ap, role: ar } });
           toast('Admin added. They can log in with this mobile number.');
         } else if (act === 'admAccess') {
-          if (!window.confirm(val === '1' ? 'Give this person full admin access again?' : 'Remove admin access for this person? They will be logged out at once.')) { btn.disabled = false; return; }
+          if (!window.confirm(val === '1' ? 'Give this person admin access again, with the same role as before?' : 'Remove admin access for this person? They will be logged out at once.')) { btn.disabled = false; return; }
           await api('/api/admin/admins/' + id + '/access', { method: 'POST', body: { active: val === '1' } });
           toast(val === '1' ? 'Access given back.' : 'Access removed.');
         } else if (act === 'sSave') {
@@ -1394,6 +1425,13 @@
     if (ev.target.id === 'payKind' || ev.target.id === 'payStatus') { payKind = $('payKind').value; payStatus = $('payStatus').value; paySearch = $('paySearch').value.trim(); route(); }
     if (ev.target.id === 'payoutStatus') { payoutStatus = ev.target.value; route(); }
     if (ev.target.id === 'iStatus') { incidentStatus = ev.target.value; route(); }
+    if (ev.target.getAttribute && ev.target.getAttribute('data-role-for')) {
+      var sel = ev.target, uid = sel.getAttribute('data-role-for'), label = sel.options[sel.selectedIndex].text;
+      if (!window.confirm('Change this admin to "' + label + '"? It takes effect at once.')) { route(); return; }
+      api('/api/admin/admins/' + uid + '/role', { method: 'POST', body: { role: sel.value } })
+        .then(function () { toast('Role changed.'); route(); })
+        .catch(function (e) { toast(e.message, true); route(); });
+    }
     if (ev.target.id === 'hFilter') { hospFilter = ev.target.value; hospSearch = $('hSearch').value.trim(); route(); }
     if (ev.target.id === 'rStars') { revStars = ev.target.value; revSearch = $('rSearch').value.trim(); route(); }
     if (ev.target.id === 'tStatus') { supStatus = ev.target.value; supSearch = $('tSearch').value.trim(); route(); }

@@ -311,3 +311,6 @@ CREATE TABLE IF NOT EXISTS money_orders (
   paid_at             TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS idx_money_orders_user ON money_orders(user_id, created_at DESC);
+
+-- ===== Admin roles: super | operations | finance | support. Admins that already exist stay "super". =====
+ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_role VARCHAR(16) NOT NULL DEFAULT 'super';

@@ -11,10 +11,74 @@ import { BOOKING_SELECT, loadBooking } from './bookings.js';
 export const admin = Router();
 admin.use(requireAuth, requireRole('admin'));
 // An admin whose access was removed is stopped at once, even if their login token has not expired yet
+// ---------- admin roles ----------
+// Every admin has one role. "super" can do everything. The other roles can do only what is listed here.
+// The check is made on the server for every request, so hiding a button in the page is never the only protection.
+export const ADMIN_ROLES = {
+  super: { label: 'Owner (full access)', can: ['*'] },
+  operations: {
+    label: 'Operations',
+    about: 'Runs bookings: verify, assign partners, approve partners, hospitals, service areas, emergencies, support. Cannot touch money.',
+    can: ['view.ops', 'view.documents', 'ops.bookings', 'ops.partners', 'ops.catalog', 'ops.support'],
+  },
+  finance: {
+    label: 'Finance',
+    about: 'Handles money: payments, refunds, wallets, partner payouts, memberships, prices, reports. Cannot change bookings or partners.',
+    can: ['view.ops', 'view.money', 'money.refund', 'money.wallet', 'money.payout', 'money.membership', 'money.prices', 'money.export'],
+  },
+  support: {
+    label: 'Support',
+    about: 'Answers customers: can see bookings, customers and partners, and work on support tickets and emergencies. Cannot change anything else.',
+    can: ['view.ops', 'ops.support'],
+  },
+};
+
+// [method, path pattern, permission]. A request that matches no line is allowed for "super" only.
+const RULES = [
+  ['GET', /^\/me$/, null],
+  ['GET', /^\/(stats|dashboard|bookings|bookings\/[^/]+|partners|partners\/available|partners\/[^/]+|attendants|families|families\/[^/]+|live|incidents|users|hospitals|services|areas|reviews|support|announcements)$/, 'view.ops'],
+  ['GET', /^\/(wallets|payments|payouts|memberships|reports)$/, 'view.money'],
+  ['GET', /^\/reports\/export$/, 'money.export'],
+  ['GET', /^\/documents$/, 'view.documents'],
+  ['POST', /^\/bookings\/[^/]+\/(verify|assign|unassign|status)$/, 'ops.bookings'],
+  ['POST', /^\/(partners\/[^/]+\/approve|attendants|attendants\/[^/]+\/verify)$/, 'ops.partners'],
+  ['POST', /^\/(hospitals|areas)$/, 'ops.catalog'],
+  ['PATCH', /^\/(hospitals|areas)\/[^/]+$/, 'ops.catalog'],
+  ['DELETE', /^\/areas\/[^/]+$/, 'ops.catalog'],
+  ['POST', /^\/(incidents\/[^/]+|support|support\/[^/]+|announcements)$/, 'ops.support'],
+  ['DELETE', /^\/announcements\/[^/]+$/, 'ops.support'],
+  ['POST', /^\/bookings\/[^/]+\/refund$/, 'money.refund'],
+  ['POST', /^\/users\/[^/]+\/wallet\/adjust$/, 'money.wallet'],
+  ['POST', /^\/(payouts\/[^/]+|partners\/[^/]+\/adjustments)$/, 'money.payout'],
+  ['POST', /^\/users\/[^/]+\/membership$/, 'money.membership'],
+  ['POST', /^\/prices$/, 'money.prices'],
+];
+const roleCan = (role, perm) => {
+  const can = (ADMIN_ROLES[role] ?? ADMIN_ROLES.support).can;
+  return can.includes('*') || perm === null || can.includes(perm);
+};
+
+// 1) An admin whose access was removed is stopped at once, even if their login token has not expired yet.
+// 2) The admin's role decides whether this request is allowed.
 admin.use(wrap(async (req, _res, next) => {
-  const { rows } = await q(`SELECT 1 FROM users WHERE id=$1 AND role='admin' AND blocked=FALSE`, [req.user.id]);
+  const { rows } = await q(`SELECT admin_role FROM users WHERE id=$1 AND role='admin' AND blocked=FALSE`, [req.user.id]);
   if (!rows[0]) throw new ApiError(401, 'TOKEN_INVALID', 'Your admin access was removed');
+  const role = ADMIN_ROLES[rows[0].admin_role] ? rows[0].admin_role : 'support';
+  req.adminRole = role;
+  if (role !== 'super') {
+    const path = req.path.replace(/\/+$/, '') || '/';
+    const rule = RULES.find(([m, re]) => m === req.method && re.test(path));
+    if (!rule || !roleCan(role, rule[2])) {
+      throw new ApiError(403, 'ROLE_FORBIDDEN', `Your role (${ADMIN_ROLES[role].label}) is not allowed to do this. Ask an Owner admin.`);
+    }
+  }
   next();
+}));
+
+// GET /api/admin/me -> who I am and what my role may do (the page uses this to show only my sections)
+admin.get('/me', wrap(async (req, res) => {
+  const role = req.adminRole;
+  res.json({ role, label: ADMIN_ROLES[role].label, can: ADMIN_ROLES[role].can });
 }));
 
 const STATUSES = ['pendingVerification', 'confirmed', 'attendantAssigned', 'enRoute', 'pickedUp', 'atHospital', 'completed', 'rated', 'cancelled', 'noShow'];
@@ -1154,22 +1218,29 @@ admin.delete('/announcements/:id', wrap(async (req, res) => {
 // GET /api/admin/admins
 admin.get('/admins', wrap(async (req, res) => {
   const { rows } = await q(`
-    SELECT u.id, u.name, u.phone, u.blocked, u.created_at,
+    SELECT u.id, u.name, u.phone, u.blocked, u.created_at, u.admin_role,
            (SELECT MAX(created_at) FROM admin_audit a WHERE a.admin_id=u.id) AS last_action,
            (SELECT COUNT(*) FROM admin_audit a WHERE a.admin_id=u.id)::int AS actions
       FROM users u WHERE u.role='admin' ORDER BY u.blocked, u.created_at`);
-  res.json({ admins: rows.map((u) => ({ uid: u.id, name: u.name, phone: u.phone, active: !u.blocked, createdAt: u.created_at, lastAction: u.last_action, actions: u.actions, me: u.id === req.user.id })) });
+  res.json({
+    admins: rows.map((u) => ({ uid: u.id, name: u.name, phone: u.phone, active: !u.blocked, role: ADMIN_ROLES[u.admin_role] ? u.admin_role : 'support',
+      createdAt: u.created_at, lastAction: u.last_action, actions: u.actions, me: u.id === req.user.id })),
+    roles: Object.entries(ADMIN_ROLES).map(([key, r]) => ({ key, label: r.label, about: r.about ?? 'Can do everything, including adding and removing admins.' })),
+  });
 }));
 
 // POST /api/admin/admins  { name, phone }  -> a new admin. A number that is already a customer or partner cannot be used.
 admin.post('/admins', wrap(async (req, res) => {
-  const d = z.object({ name: z.string().trim().min(2).max(100), phone: z.string().regex(/^\+91\d{10}$/, 'Phone must be +91XXXXXXXXXX') }).parse(req.body);
+  const d = z.object({
+    name: z.string().trim().min(2).max(100), phone: z.string().regex(/^\+91\d{10}$/, 'Phone must be +91XXXXXXXXXX'),
+    role: z.enum(['super', 'operations', 'finance', 'support']),
+  }).parse(req.body);
   const { rows: ex } = await q('SELECT role FROM users WHERE phone=$1', [d.phone]);
   if (ex[0]?.role === 'admin') throw new ApiError(409, 'EXISTS', 'This number is already an admin');
   if (ex[0]) throw new ApiError(409, 'EXISTS', `This number is already a ${ex[0].role === 'attendant' ? 'partner' : 'customer'} account. Use a different mobile number for admin work.`);
   const row = await tx(async (c) => {
-    const { rows } = await c.query(`INSERT INTO users (phone, name, role, phone_verified) VALUES ($1,$2,'admin',TRUE) RETURNING id`, [d.phone, d.name]);
-    await audit(c, req.user.id, 'admin_add', rows[0].id, { name: d.name, phone: d.phone });
+    const { rows } = await c.query(`INSERT INTO users (phone, name, role, phone_verified, admin_role) VALUES ($1,$2,'admin',TRUE,$3) RETURNING id`, [d.phone, d.name, d.role]);
+    await audit(c, req.user.id, 'admin_add', rows[0].id, { name: d.name, phone: d.phone, role: ADMIN_ROLES[d.role].label });
     return rows[0];
   });
   res.status(201).json({ uid: row.id });
@@ -1187,6 +1258,18 @@ admin.post('/admins/:id/access', wrap(async (req, res) => {
     await audit(c, req.user.id, active ? 'admin_restore' : 'admin_remove', req.params.id, {});
   });
   res.json({ ok: true, active });
+}));
+
+// POST /api/admin/admins/:id/role  { role }  -> change another admin's role (never your own, so one Owner always remains)
+admin.post('/admins/:id/role', wrap(async (req, res) => {
+  const { role } = z.object({ role: z.enum(['super', 'operations', 'finance', 'support']) }).parse(req.body);
+  if (req.params.id === req.user.id) throw new ApiError(400, 'SELF', 'You cannot change your own role');
+  await tx(async (c) => {
+    const { rows } = await c.query(`UPDATE users SET admin_role=$2 WHERE id=$1 AND role='admin' RETURNING name`, [req.params.id, role]);
+    if (!rows[0]) throw notFound('Admin');
+    await audit(c, req.user.id, 'admin_role', req.params.id, { name: rows[0].name, role: ADMIN_ROLES[role].label });
+  });
+  res.json({ ok: true, role });
 }));
 
 // GET /api/admin/audit?admin=&limit=  -> who did what
