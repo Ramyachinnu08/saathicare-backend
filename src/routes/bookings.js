@@ -141,6 +141,38 @@ bookings.get('/:id', wrap(async (req, res) => {
   res.json({ booking: b });
 }));
 
+// GET /api/bookings/:id/assistant -> real details of the partner assigned to this booking (for the customer)
+bookings.get('/:id/assistant', wrap(async (req, res) => {
+  const { rows: bk } = await q('SELECT family_id, attendant_id FROM bookings WHERE id=$1', [req.params.id]);
+  if (!bk[0] || bk[0].family_id !== req.user.id) throw notFound('Booking');
+  if (!bk[0].attendant_id) return res.json({ assistant: null });
+  const pid = bk[0].attendant_id;
+  const [{ rows: u }, { rows: st }, { rows: rv }] = await Promise.all([
+    q(`SELECT u.name, u.phone, u.created_at, a.photo_url, a.id_verified, a.police_verified, a.training_cert
+         FROM users u LEFT JOIN attendants a ON a.user_id=u.id WHERE u.id=$1`, [pid]),
+    q(`SELECT COUNT(*) FILTER (WHERE status IN ('completed','rated'))::int AS visits,
+              COUNT(rating)::int AS reviews, ROUND(AVG(rating),1)::float AS rating
+         FROM bookings WHERE attendant_id=$1`, [pid]),
+    q(`SELECT b.rating, b.rating_note, b.updated_at, fu.name FROM bookings b JOIN users fu ON fu.id=b.family_id
+        WHERE b.attendant_id=$1 AND b.rating IS NOT NULL ORDER BY b.updated_at DESC LIMIT 5`, [pid]),
+  ]);
+  if (!u[0]) return res.json({ assistant: null });
+  // Reviewers are shown as "Priya S." so other customers' full names stay private.
+  const shortName = (n) => {
+    const parts = String(n ?? '').trim().split(/\s+/).filter(Boolean);
+    if (!parts.length) return 'Customer';
+    return parts.length > 1 ? `${parts[0]} ${parts[parts.length - 1][0].toUpperCase()}.` : parts[0];
+  };
+  res.json({
+    assistant: {
+      name: u[0].name, phone: u[0].phone, photoUrl: u[0].photo_url ?? null, memberSince: u[0].created_at,
+      idVerified: u[0].id_verified === true, policeVerified: u[0].police_verified === true, trained: Boolean(u[0].training_cert),
+      visitsCompleted: st[0].visits, reviewCount: st[0].reviews, rating: st[0].reviews ? st[0].rating : null,
+      reviews: rv.map((r) => ({ name: shortName(r.name), rating: r.rating, note: r.rating_note ?? '', at: r.updated_at })),
+    },
+  });
+}));
+
 bookings.get('/:id/track', wrap(async (req, res) => {
   const b = await loadBooking(req.params.id);
   if (!b || !canSee(b, req.user)) throw notFound('Booking');
