@@ -8,6 +8,9 @@ import { signAccess, issueRefresh, rotateRefresh, revokeAll } from '../lib/token
 import { userOut } from '../lib/mappers.js';
 import { requireAuth } from '../middleware/auth.js';
 
+// The OTP is never sent back in the reply on a live server. On a developer's own computer it is, to make testing easy.
+const devCode = (code) => (env.NODE_ENV !== 'production' && env.OTP_MODE === 'fixed' ? { devCode: code } : {});
+
 export const auth = Router();
 const phoneSchema = z.string().regex(/^\+91\d{10}$/, 'Phone must be +91XXXXXXXXXX');
 
@@ -45,14 +48,14 @@ auth.post('/register', wrap(async (req, res) => {
   );
   if (role === 'attendant') await ensureAttendantRow(rows[0].id);
   const code = await createOtp(d.phone);
-  res.status(201).json({ ok: true, ...(env.OTP_MODE === 'fixed' ? { devCode: code } : {}) });
+  res.status(201).json({ ok: true, ...devCode(code) });
 }));
 
 // POST /api/auth/send-otp { phone }
 auth.post('/send-otp', wrap(async (req, res) => {
   const { phone } = z.object({ phone: phoneSchema }).parse(req.body);
   const code = await createOtp(phone);
-  res.json({ ok: true, ...(env.OTP_MODE === 'fixed' ? { devCode: code } : {}) });
+  res.json({ ok: true, ...devCode(code) });
 }));
 
 // POST /api/auth/verify-otp { phone, code, name?, partner? }
@@ -97,7 +100,7 @@ auth.post('/forgot-password', wrap(async (req, res) => {
   const { rows } = await q('SELECT id FROM users WHERE phone=$1', [phone]);
   if (!rows[0]) throw new ApiError(404, 'NOT_FOUND', 'Mobile number not registered');
   const code = await createOtp(phone);
-  res.json({ ok: true, ...(env.OTP_MODE === 'fixed' ? { devCode: code } : {}) });
+  res.json({ ok: true, ...devCode(code) });
 }));
 
 auth.post('/reset-password', wrap(async (req, res) => {

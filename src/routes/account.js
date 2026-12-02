@@ -8,6 +8,9 @@ import { revokeAll } from '../lib/tokens.js';
 import { userOut } from '../lib/mappers.js';
 import { requireAuth } from '../middleware/auth.js';
 
+// The OTP is never sent back in the reply on a live server. On a developer's own computer it is, to make testing easy.
+const devCode = (code) => (env.NODE_ENV !== 'production' && env.OTP_MODE === 'fixed' ? { devCode: code } : {});
+
 export const account = Router();
 account.use(requireAuth);
 
@@ -56,7 +59,7 @@ account.post('/change-phone/request', wrap(async (req, res) => {
   if (rows[0]) throw new ApiError(409, 'EXISTS', 'This mobile number is already used by another account');
   const code = env.OTP_MODE === 'fixed' ? env.OTP_FIXED_CODE : String(Math.floor(100000 + Math.random() * 900000));
   await q(`INSERT INTO otp_codes (phone, code, expires_at) VALUES ($1,$2,NOW() + INTERVAL '10 minutes')`, [phone, code]);
-  res.json({ ok: true, ...(env.OTP_MODE === 'fixed' ? { devCode: code } : {}) });
+  res.json({ ok: true, ...devCode(code) });
 }));
 
 // POST /api/account/change-phone/verify { phone, code }
