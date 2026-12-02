@@ -8,6 +8,7 @@ import { bookingOut, DEFAULT_STEPS } from '../lib/mappers.js';
 import { requireAuth } from '../middleware/auth.js';
 import { createOrder, verifySignature } from '../lib/razorpay.js';
 import { SERVICE_KEYS, serviceTypeFor, charges, couponDiscount, loadPrices } from '../lib/pricing.js';
+import { walletAdd } from '../lib/wallet.js';
 
 export const bookings = Router();
 bookings.use(requireAuth);
@@ -263,6 +264,35 @@ bookings.post('/:id/payment/balance/verify', wrap(async (req, res) => {
   res.json({ booking: await loadBooking(b.id) });
 }));
 
+// POST /api/bookings/:id/payment/wallet  { kind: 'advance' | 'balance' }
+// Takes the money from the customer's wallet and marks the booking paid in one step (both happen, or neither).
+bookings.post('/:id/payment/wallet', wrap(async (req, res) => {
+  const { kind } = z.object({ kind: z.enum(['advance', 'balance']) }).parse(req.body);
+  await tx(async (c) => {
+    const { rows } = await c.query('SELECT id, code, family_id, status, payment_status, amount, advance_amount FROM bookings WHERE id=$1 FOR UPDATE', [req.params.id]);
+    const b = rows[0];
+    if (!b || b.family_id !== req.user.id) throw notFound('Booking');
+    if (['cancelled', 'noShow'].includes(b.status)) throw new ApiError(400, 'CANCELLED', 'This booking is cancelled');
+    if (kind === 'advance') {
+      if (b.payment_status !== 'pending') throw new ApiError(400, 'ALREADY_PAID', 'Advance already paid');
+      if (b.advance_amount > 0) await walletAdd(c, req.user.id, 'debit', b.advance_amount, `Advance for booking ${b.code}`);
+      await c.query(`UPDATE bookings SET payment_status='advance_paid', status=CASE WHEN status='pendingVerification' THEN 'confirmed' ELSE status END, updated_at=NOW() WHERE id=$1`, [b.id]);
+      await c.query(`INSERT INTO payments (booking_id,amount,kind,method,status) VALUES ($1,$2,'advance','wallet','success')`, [b.id, b.advance_amount]);
+    } else {
+      if (b.payment_status === 'paid') throw new ApiError(400, 'ALREADY_PAID', 'This booking is already fully paid');
+      if (b.payment_status !== 'advance_paid') throw new ApiError(400, 'NOT_DUE', 'There is no balance to pay for this booking');
+      if (!['completed', 'rated'].includes(b.status)) throw new ApiError(400, 'NOT_COMPLETED', 'The balance can be paid after the visit is completed');
+      const balance = b.amount - b.advance_amount;
+      if (balance > 0) {
+        await walletAdd(c, req.user.id, 'debit', balance, `Balance for booking ${b.code}`);
+        await c.query(`INSERT INTO payments (booking_id,amount,kind,method,status) VALUES ($1,$2,'balance','wallet','success')`, [b.id, balance]);
+      }
+      await c.query(`UPDATE bookings SET payment_status='paid', updated_at=NOW() WHERE id=$1`, [b.id]);
+    }
+  });
+  res.json({ booking: await loadBooking(req.params.id) });
+}));
+
 bookings.post('/:id/handover', wrap(async (req, res) => {
   const { otp } = z.object({ otp: z.string().length(4) }).parse(req.body);
   const { rows } = await q('SELECT handover_otp, family_id FROM bookings WHERE id=$1', [req.params.id]);
@@ -295,6 +325,18 @@ bookings.post('/:id/cancel', wrap(async (req, res) => {
   const b = await loadBooking(req.params.id);
   if (!b || b.familyUid !== req.user.id) throw notFound('Booking');
   if (!['pendingVerification', 'confirmed'].includes(b.status)) throw new ApiError(400, 'CANNOT_CANCEL', 'Booking already in progress');
-  await q(`UPDATE bookings SET status='cancelled', updated_at=NOW() WHERE id=$1`, [b.id]);
-  res.json({ booking: await loadBooking(b.id) });
+  // Cancel and give the advance back to the wallet in one step, so it can never be refunded twice.
+  let refunded = 0;
+  await tx(async (c) => {
+    const { rows } = await c.query('SELECT status, payment_status, advance_amount, code FROM bookings WHERE id=$1 FOR UPDATE', [b.id]);
+    const cur = rows[0];
+    if (!['pendingVerification', 'confirmed'].includes(cur.status)) throw new ApiError(400, 'CANNOT_CANCEL', 'Booking already in progress');
+    if (cur.payment_status === 'advance_paid' && cur.advance_amount > 0) {
+      await walletAdd(c, req.user.id, 'refund', cur.advance_amount, `Refund for booking ${cur.code}`);
+      await c.query(`INSERT INTO payments (booking_id,amount,kind,method,status) VALUES ($1,$2,'refund','wallet','success')`, [b.id, cur.advance_amount]);
+      refunded = cur.advance_amount;
+    }
+    await c.query(`UPDATE bookings SET status='cancelled', payment_status=CASE WHEN $2 > 0 THEN 'refunded' ELSE payment_status END, updated_at=NOW() WHERE id=$1`, [b.id, refunded]);
+  });
+  res.json({ booking: await loadBooking(b.id), refunded });
 }));

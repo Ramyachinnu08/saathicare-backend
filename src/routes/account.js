@@ -16,6 +16,8 @@ account.use(requireAuth);
 
 const phoneSchema = z.string().regex(/^\+91\d{10}$/, 'Phone must be +91XXXXXXXXXX');
 
+const SERVER_ONLY_KEYS = ['wallet', 'membership'];
+
 // ---------- generic per-user JSON store (profile extras, expenses, reminders, wallet, ...) ----------
 // GET /api/account/data/:key   -> { value }
 account.get('/data/:key', wrap(async (req, res) => {
@@ -25,6 +27,11 @@ account.get('/data/:key', wrap(async (req, res) => {
 
 // POST /api/account/data/:key  { value }  -> upsert
 account.post('/data/:key', wrap(async (req, res) => {
+  // Money is changed only by the server (see routes/wallet.js). An app may read these two but never write them.
+  if (req.user.role === 'family' && SERVER_ONLY_KEYS.includes(req.params.key)) {
+    throw new ApiError(403, 'UPDATE_APP', 'Please update the SathiCare app to the latest version to use the wallet and membership.');
+  }
+  if (!/^[\w.:-]{1,40}$/.test(req.params.key)) throw new ApiError(400, 'BAD_KEY', 'Invalid key');
   const value = req.body?.value ?? null;
   await q(
     `INSERT INTO user_data (user_id, key, value, updated_at) VALUES ($1,$2,$3,NOW())

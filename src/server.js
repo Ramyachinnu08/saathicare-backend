@@ -16,6 +16,7 @@ import { admin } from './routes/admin.js';
 import { documents } from './routes/documents.js';
 import { account } from './routes/account.js';
 import { config } from './routes/config.js';
+import { wallet, membership } from './routes/wallet.js';
 
 const app = express();
 const here = dirname(fileURLToPath(import.meta.url));
@@ -42,6 +43,8 @@ app.use('/files', express.static(env.UPLOAD_DIR, { maxAge: '7d' }));
 app.use('/api/config', config);
 app.use('/api/auth', auth);
 app.use('/api/account', account);
+app.use('/api/wallet', wallet);
+app.use('/api/membership', membership);
 app.use('/api/patients', patients);
 app.use('/api/hospitals', hospitals);
 app.use('/api/bookings', bookings);

@@ -295,3 +295,19 @@ CREATE INDEX IF NOT EXISTS idx_payments_order ON payments(booking_id, razorpay_o
 ALTER TABLE patients ADD COLUMN IF NOT EXISTS phone VARCHAR(16) NOT NULL DEFAULT '';
 ALTER TABLE patients ADD COLUMN IF NOT EXISTS notes TEXT NOT NULL DEFAULT '';
 ALTER TABLE patients ADD COLUMN IF NOT EXISTS language VARCHAR(30) NOT NULL DEFAULT 'Telugu';
+
+-- ===== Online payments for wallet top-up and membership =====
+CREATE TABLE IF NOT EXISTS money_orders (
+  id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id             UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  purpose             VARCHAR(16) NOT NULL CHECK (purpose IN ('wallet_topup','membership')),
+  plan                VARCHAR(12),
+  amount              INT NOT NULL,
+  razorpay_order_id   VARCHAR(64) NOT NULL UNIQUE,
+  razorpay_payment_id VARCHAR(64),
+  method              VARCHAR(16),
+  status              VARCHAR(12) NOT NULL DEFAULT 'created' CHECK (status IN ('created','success')),
+  created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  paid_at             TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_money_orders_user ON money_orders(user_id, created_at DESC);
