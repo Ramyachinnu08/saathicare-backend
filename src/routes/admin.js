@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { SERVICE_ITEMS, TRAVEL_CHARGE, HANDLING_CHARGE, COUPONS } from '../lib/pricing.js';
+import { SERVICE_ITEMS, SERVICE_KEYS, TRAVEL_CHARGE, HANDLING_CHARGE, COUPONS, loadPrices } from '../lib/pricing.js';
 import { q, tx } from '../db/pool.js';
 import { env } from '../config.js';
 import { ApiError, wrap, notFound } from '../lib/errors.js';
@@ -716,12 +716,36 @@ admin.get('/services', wrap(async (_req, res) => {
     };
   });
   const { rows: used } = await q(`SELECT x AS key, COUNT(*)::int AS n FROM bookings b, jsonb_array_elements_text(b.services) x GROUP BY x`);
+  const now = await loadPrices();
   res.json({
     services, advancePercent: Math.round(env.ADVANCE_RATIO * 100), partnerSharePercent: Math.round(env.ATTENDANT_SHARE * 100),
-    priceList: SERVICE_ITEMS.map(([key, name, price]) => ({ key, name, price, bookings: used.find((u) => u.key === key)?.n ?? 0 })),
-    travelCharge: TRAVEL_CHARGE, handlingCharge: HANDLING_CHARGE,
+    priceList: SERVICE_ITEMS.map(([key, name, def]) => ({ key, name, price: now.items[key], defaultPrice: def, bookings: used.find((u) => u.key === key)?.n ?? 0 })),
+    travelCharge: now.travel, handlingCharge: now.handling, defaultTravelCharge: TRAVEL_CHARGE, defaultHandlingCharge: HANDLING_CHARGE,
     coupons: Object.entries(COUPONS).map(([code, what]) => ({ code, what })),
   });
+}));
+
+// POST /api/admin/prices  { items: { complete: 1500, ... }, travelCharge, handlingCharge }
+// New bookings use the new prices at once. Bookings already made keep the amount they were booked at.
+admin.post('/prices', wrap(async (req, res) => {
+  const money = z.number().int().min(0).max(100000);
+  const d = z.object({
+    items: z.object(Object.fromEntries(SERVICE_KEYS.map((k) => [k, money]))),
+    travelCharge: money, handlingCharge: money,
+  }).parse(req.body);
+  if (!SERVICE_KEYS.some((k) => d.items[k] > 0)) throw new ApiError(400, 'ALL_ZERO', 'At least one service needs a price above Rs 0');
+  await tx(async (c) => {
+    const before = await loadPrices((text, params) => c.query(text, params));
+    const value = { items: d.items, travel: d.travelCharge, handling: d.handlingCharge };
+    await c.query(`INSERT INTO app_settings (key, value, updated_at) VALUES ('prices',$1,NOW())
+                   ON CONFLICT (key) DO UPDATE SET value=$1, updated_at=NOW()`, [JSON.stringify(value)]);
+    const changed = {};
+    for (const k of SERVICE_KEYS) if (before.items[k] !== d.items[k]) changed[k] = `${before.items[k]} -> ${d.items[k]}`;
+    if (before.travel !== d.travelCharge) changed.travel = `${before.travel} -> ${d.travelCharge}`;
+    if (before.handling !== d.handlingCharge) changed.handling = `${before.handling} -> ${d.handlingCharge}`;
+    await audit(c, req.user.id, 'prices_change', null, changed);
+  });
+  res.json({ ok: true });
 }));
 
 // POST /api/admin/services/:key  { enabled }  -> switched-off services cannot be booked
@@ -1180,8 +1204,8 @@ admin.get('/audit', wrap(async (req, res) => {
 // ---------- settings ----------
 
 const businessFields = z.object({
-  companyName: z.string().trim().max(80), supportPhone: z.string().trim().max(20), supportEmail: z.union([z.string().trim().email().max(120), z.literal('')]),
-  supportHours: z.string().trim().max(80), officeAddress: z.string().trim().max(300), emergencyPhone: z.string().trim().max(20),
+  companyName: z.string().trim().max(80), supportPhone: z.string().trim().regex(/^(\+?\d[\d\s-]{6,18})?$/, 'Support phone must be a phone number, like +919876543210'), supportEmail: z.union([z.string().trim().email().max(120), z.literal('')]),
+  supportHours: z.string().trim().max(80), officeAddress: z.string().trim().max(300), emergencyPhone: z.string().trim().regex(/^(\+?\d[\d\s-]{2,18})?$/, 'Emergency phone must be a phone number'),
 });
 
 // GET /api/admin/settings -> business details (editable) + how the server is set up (read only)

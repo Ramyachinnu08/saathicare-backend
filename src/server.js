@@ -15,6 +15,7 @@ import { attendant } from './routes/attendant.js';
 import { admin } from './routes/admin.js';
 import { documents } from './routes/documents.js';
 import { account } from './routes/account.js';
+import { config } from './routes/config.js';
 
 const app = express();
 const here = dirname(fileURLToPath(import.meta.url));
@@ -38,6 +39,7 @@ app.get('/health', (_req, res) => res.json({ ok: true, service: 'saathicare-api'
 app.use('/admin', express.static(join(here, 'admin-ui'), { index: 'admin.html', maxAge: 0 }));
 
 app.use('/files', express.static(env.UPLOAD_DIR, { maxAge: '7d' }));
+app.use('/api/config', config);
 app.use('/api/auth', auth);
 app.use('/api/account', account);
 app.use('/api/patients', patients);

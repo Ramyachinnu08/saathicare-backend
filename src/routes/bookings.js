@@ -7,7 +7,7 @@ import { ApiError, wrap, notFound } from '../lib/errors.js';
 import { bookingOut, DEFAULT_STEPS } from '../lib/mappers.js';
 import { requireAuth } from '../middleware/auth.js';
 import { createOrder, verifySignature } from '../lib/razorpay.js';
-import { SERVICE_KEYS, serviceTypeFor, charges, couponDiscount } from '../lib/pricing.js';
+import { SERVICE_KEYS, serviceTypeFor, charges, couponDiscount, loadPrices } from '../lib/pricing.js';
 
 export const bookings = Router();
 bookings.use(requireAuth);
@@ -68,7 +68,7 @@ bookings.post('/', wrap(async (req, res) => {
   let amount, discount = 0, coupon = '', breakdown = null;
   if (services.length) {
     d.serviceType = serviceTypeFor(services);
-    breakdown = charges(services);
+    breakdown = charges(services, await loadPrices());
     const [{ rows: prev }, { rows: mem }] = await Promise.all([
       q(`SELECT 1 FROM bookings WHERE family_id=$1 AND status NOT IN ('cancelled') LIMIT 1`, [req.user.id]),
       q(`SELECT value FROM user_data WHERE user_id=$1 AND key='membership'`, [req.user.id]),
@@ -83,7 +83,7 @@ bookings.post('/', wrap(async (req, res) => {
     amount = env.PRICES[d.serviceType]; // older clients that do not send a services list
   }
   if (d.clientAmount != null && d.clientAmount !== amount) {
-    throw new ApiError(409, 'PRICE_MISMATCH', `The amount shown in the app (Rs ${d.clientAmount}) does not match the current price (Rs ${amount}). Please update the app and try again.`);
+    throw new ApiError(409, 'PRICE_MISMATCH', `Our prices were updated. The new total is Rs ${amount} (your app showed Rs ${d.clientAmount}). Please check the amount and pay again.`);
   }
   if (sv[0]?.value?.[d.serviceType]?.enabled === false) {
     throw new ApiError(400, 'SERVICE_OFF', 'This service is not available right now. Please choose another service.');

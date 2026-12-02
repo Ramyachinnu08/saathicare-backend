@@ -1,6 +1,9 @@
-// One price list for every booking. The patient app shows the same numbers (lib/models/models.dart, kServices).
-// If you change a price here, change it in the app too and release a new app version: a booking is refused
-// when the amount the app showed is different from the amount worked out here.
+import { q } from '../db/pool.js';
+
+// One price list for every booking.
+// These are the starting prices. An admin can change them in Admin panel > Service Management; the changed
+// numbers are kept in app_settings (key "prices") and the patient app downloads them from GET /api/config.
+// A booking is refused when the amount the app showed is different from the amount worked out here.
 export const SERVICE_ITEMS = [
   ['complete', 'Complete Hospital Visit Assistance', 1500],
   ['companion', 'Hospital Companion', 899],
@@ -22,7 +25,16 @@ export const COUPONS = {
   MEMBER15: '15% off for Yearly members',
 };
 
-const priceOf = Object.fromEntries(SERVICE_ITEMS.map(([k, , p]) => [k, p]));
+const MAX_PRICE = 100000;
+const cleanPrice = (v, fallback) => (Number.isInteger(v) && v >= 0 && v <= MAX_PRICE ? v : fallback);
+
+/** Current prices: the defaults above with the admin's changes on top. */
+export async function loadPrices(run = q) {
+  const { rows } = await run(`SELECT value FROM app_settings WHERE key='prices'`);
+  const v = rows[0]?.value && typeof rows[0].value === 'object' ? rows[0].value : {};
+  const items = Object.fromEntries(SERVICE_ITEMS.map(([k, , def]) => [k, cleanPrice(v.items?.[k], def)]));
+  return { items, travel: cleanPrice(v.travel, TRAVEL_CHARGE), handling: cleanPrice(v.handling, HANDLING_CHARGE) };
+}
 
 /** Same rule as the app: which of the three service types a set of services belongs to. */
 export function serviceTypeFor(services) {
@@ -32,14 +44,13 @@ export function serviceTypeFor(services) {
   return 'hospitalWait';
 }
 
-/** Charges before any coupon. */
-export function charges(services) {
-  const serviceCharges = services.reduce((sum, k) => sum + (priceOf[k] ?? 0), 0);
-  const travel = services.includes('complete') || services.includes('pickup_drop') ? TRAVEL_CHARGE : 0;
-  const handling = services.length ? HANDLING_CHARGE : 0;
+/** Charges before any coupon. `prices` comes from loadPrices(). */
+export function charges(services, prices) {
+  const serviceCharges = services.reduce((sum, k) => sum + (prices.items[k] ?? 0), 0);
+  const travel = services.includes('complete') || services.includes('pickup_drop') ? prices.travel : 0;
+  const handling = services.length ? prices.handling : 0;
   return { serviceCharges, travel, handling, subtotal: serviceCharges + travel + handling };
 }
-
 /**
  * Discount for a coupon. `ctx` = { firstBooking: boolean, memberPlan: ''|'monthly'|'yearly' }.
  * Returns { discount } or { error } with a message the customer can read.

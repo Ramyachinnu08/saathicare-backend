@@ -5,6 +5,7 @@ import { env } from '../config.js';
 import { wrap, notFound } from '../lib/errors.js';
 import { incidentOut } from '../lib/mappers.js';
 import { requireAuth } from '../middleware/auth.js';
+import { supportContacts } from './config.js';
 
 export const incidents = Router();
 incidents.use(requireAuth);
@@ -31,7 +32,7 @@ incidents.get('/contacts', wrap(async (req, res) => {
     const { rows } = await q('SELECT name, emergency_contact FROM patients WHERE family_id=$1 ORDER BY created_at LIMIT 1', [req.user.id]);
     if (rows[0]) family = { label: `Emergency contact of ${rows[0].name}`, phone: rows[0].emergency_contact };
   }
-  res.json({ support: env.SUPPORT_PHONE, ambulance: '108', companion, family });
+  res.json({ support: (await supportContacts()).phone, ambulance: '108', companion, family });
 }));
 
 // POST /api/incidents  { bookingId?, type, note?, lat?, lng? }

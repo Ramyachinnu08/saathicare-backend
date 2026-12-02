@@ -795,15 +795,22 @@
       }).join('') + '</tbody></table></div>' +
       '<div class="note" style="margin-top:12px"><strong>Switch off</strong> stops new bookings in that group right away: the customer sees "This service is not available right now". ' +
       'Bookings already made are not changed.</div></div>';
-    s += '<div class="panel"><h2>Price list</h2><div class="table-wrap"><table style="min-width:0"><thead><tr><th>Service the customer can choose</th><th>Price</th><th>Times booked</th></tr></thead><tbody>' +
-      (d.priceList || []).map(function (x) { return '<tr><td>' + esc(x.name) + '</td><td><strong>' + rs(x.price) + '</strong></td><td>' + x.bookings + '</td></tr>'; }).join('') +
-      '<tr><td>Travel charge <span class="muted">(added when the booking includes pickup)</span></td><td><strong>' + rs(d.travelCharge) + '</strong></td><td>-</td></tr>' +
-      '<tr><td>Handling charge <span class="muted">(added to every booking)</span></td><td><strong>' + rs(d.handlingCharge) + '</strong></td><td>-</td></tr>' +
+    s += '<div class="panel"><h2>Price list</h2><div class="table-wrap"><table style="min-width:0"><thead><tr><th>Service the customer can choose</th><th>Price (Rs)</th><th>Starting price</th><th>Times booked</th></tr></thead><tbody>' +
+      (d.priceList || []).map(function (x) {
+        return '<tr><td>' + esc(x.name) + '</td><td><input class="price" data-price="' + esc(x.key) + '" inputmode="numeric" maxlength="6" value="' + x.price + '" aria-label="Price of ' + esc(x.name) + '"></td>' +
+          '<td class="sub">' + rs(x.defaultPrice) + '</td><td>' + x.bookings + '</td></tr>';
+      }).join('') +
+      '<tr><td>Travel charge <span class="muted">(added when the booking includes pickup)</span></td><td><input class="price" id="pTravel" inputmode="numeric" maxlength="6" value="' + d.travelCharge + '" aria-label="Travel charge"></td><td class="sub">' + rs(d.defaultTravelCharge) + '</td><td>-</td></tr>' +
+      '<tr><td>Handling charge <span class="muted">(added to every booking)</span></td><td><input class="price" id="pHandling" inputmode="numeric" maxlength="6" value="' + d.handlingCharge + '" aria-label="Handling charge"></td><td class="sub">' + rs(d.defaultHandlingCharge) + '</td><td>-</td></tr>' +
       '</tbody></table></div>' +
+      '<div class="actions" style="margin-top:12px"><button class="btn primary" data-act="priceSave">Save prices</button></div>' +
+      '<div class="note" style="margin-top:12px">A booking total = chosen services + travel charge + handling charge - coupon. The customer pays ' + d.advancePercent + '% when booking and the rest after the visit.<br>' +
+      '<strong>When you save new prices:</strong> new bookings use them at once, and the patient app shows them the next time it is opened. Bookings already made keep their old amount. ' +
+      'If a customer is in the middle of booking with the old price, the app tells them the price changed and shows the new total before they pay.<br>' +
+      'Customers need the latest version of the patient app for this. Older versions keep showing the starting prices, and their bookings are refused if a price is different.</div>' +
       '<h2 style="margin-top:16px">Coupons</h2><div class="table-wrap"><table style="min-width:0"><thead><tr><th>Code</th><th>What it gives</th></tr></thead><tbody>' +
       (d.coupons || []).map(function (x) { return '<tr><td><strong>' + esc(x.code) + '</strong></td><td>' + esc(x.what) + '</td></tr>'; }).join('') + '</tbody></table></div>' +
-      '<div class="note" style="margin-top:12px">A booking total = chosen services + travel charge + handling charge - coupon. The customer pays ' + d.advancePercent + '% when booking and the rest after the visit. ' +
-      'The server works out this total itself and refuses a booking if the app showed a different amount. Prices and coupons are the same in the patient app, so changing them needs an app update.</div></div>';
+      '<p class="muted" style="margin:10px 0 0">Coupons are built into the app and the server, so changing them needs an app update.</p></div>';
     return s;
   }
 
@@ -885,7 +892,8 @@
             '<button class="btn red small" data-act="aDel" data-id="' + a.id + '">Delete</button></div></td></tr>';
         }).join('') + '</tbody></table></div>';
     }
-    s += '<div class="note" style="margin-top:12px">This is your office list of where SathiCare works. The Service Areas screen in the patient app still shows its own built-in list, so a change here does not appear in the app yet.</div></div>';
+    s += '<div class="note" style="margin-top:12px">This list is shown in the Service Areas screen of the patient app (latest app version). A city shows as <strong>Live</strong> when at least one of its areas is switched on, and as <strong>Coming soon</strong> when all are off. ' +
+      'The PIN check in the app says "available" only for PIN codes typed here, so add the PIN codes of every area you serve. While this list is empty, the app shows its built-in list.</div></div>';
     s += '<div class="panel"><h2>Where bookings come from</h2>';
     if (!d.demand.length) s += '<div class="empty">No hospitals yet.</div>';
     else {
@@ -1081,10 +1089,11 @@
     document_delete: 'Deleted a document', membership_grant: 'Gave a membership', membership_extend: 'Added membership days', membership_cancel: 'Cancelled a membership',
     area_add: 'Added a service area', area_edit: 'Changed a service area', area_delete: 'Deleted a service area', report_export: 'Downloaded a report',
     announcement_add: 'Saved an announcement', announcement_delete: 'Deleted an announcement', admin_add: 'Added an admin', admin_remove: 'Removed an admin',
-    admin_restore: 'Gave admin access back', settings_business: 'Changed business details'
+    admin_restore: 'Gave admin access back', settings_business: 'Changed business details', prices_change: 'Changed prices'
   };
   function auditDetail(x) {
     var d = x.details || {}, out = [];
+    if (x.action === 'prices_change') return Object.keys(d).map(function (k) { return prettyKey(k) + ': Rs ' + d[k]; }).join(' | ');
     ['name', 'title', 'code', 'city', 'area', 'plan', 'kind', 'from', 'to'].forEach(function (k) { if (d[k] != null && d[k] !== '') out.push(prettyKey(k) + ': ' + d[k]); });
     if (d.amount != null) out.push('Amount: ' + rs(d.amount));
     if (d.days != null) out.push('Days: ' + d.days);
@@ -1129,7 +1138,7 @@
       '<label>Emergency phone<input id="sEmergency" maxlength="20" value="' + esc(b.emergencyPhone) + '"></label>' +
       '<label class="wide">Office address<input id="sAddress" maxlength="300" value="' + esc(b.officeAddress) + '"></label></div>' +
       '<div class="actions" style="margin-top:12px"><button class="btn primary" data-act="sSave">Save details</button>' + (d.businessUpdatedAt ? '<span class="muted">Last saved ' + dt(d.businessUpdatedAt) + '</span>' : '') + '</div>' +
-      '<p class="muted" style="margin:10px 0 0">These are kept here as your office record. The Help and Support screens in the apps still show the contact details built into the apps.</p></div>';
+      '<p class="muted" style="margin:10px 0 0">The support phone and email are shown in the patient app (Help &amp; Support, WhatsApp Support and the Emergency screen) from the latest app version. Type the phone with the country code, like +919876543210. WhatsApp uses the same number.</p></div>';
     s += '<div class="panel"><h2>System status</h2><dl class="kv">' +
       '<dt>Server mode</dt><dd>' + okPill(y.mode === 'production', 'Live (production)', 'Test mode: ' + y.mode) + '</dd>' +
       '<dt>Web address</dt><dd>' + esc(y.publicUrl) + ' ' + okPill(y.https, 'Secure (HTTPS)', 'Not secure (HTTP)') + '</dd>' +
@@ -1249,6 +1258,15 @@
           if (val === '0' && !window.confirm('Hide this hospital? Customers will not be able to choose it for new bookings.')) { btn.disabled = false; return; }
           await api('/api/admin/hospitals/' + id, { method: 'PATCH', body: { active: val === '1' } });
           toast(val === '1' ? 'Hospital is shown in the app again.' : 'Hospital hidden.');
+        } else if (act === 'priceSave') {
+          var pb = { items: {}, travelCharge: 0, handlingCharge: 0 }, bad = false;
+          var num = function (v) { var t = String(v).trim(); if (!/^\d{1,6}$/.test(t)) { bad = true; return 0; } return parseInt(t, 10); };
+          Array.prototype.forEach.call(document.querySelectorAll('input[data-price]'), function (el) { pb.items[el.getAttribute('data-price')] = num(el.value); });
+          pb.travelCharge = num($('pTravel').value); pb.handlingCharge = num($('pHandling').value);
+          if (bad) { btn.disabled = false; return toast('Each price must be a whole number of rupees, like 1500.', true); }
+          if (!window.confirm('Save these prices? New bookings will use them at once.')) { btn.disabled = false; return; }
+          await api('/api/admin/prices', { method: 'POST', body: pb });
+          toast('Prices saved.');
         } else if (act === 'svc') {
           if (val === '0' && !window.confirm('Switch this service off? Customers will not be able to book it until you switch it on again.')) { btn.disabled = false; return; }
           await api('/api/admin/services/' + id, { method: 'POST', body: { enabled: val === '1' } });
@@ -1332,6 +1350,8 @@
           await api('/api/admin/admins/' + id + '/access', { method: 'POST', body: { active: val === '1' } });
           toast(val === '1' ? 'Access given back.' : 'Access removed.');
         } else if (act === 'sSave') {
+          var sp = $('sPhone').value.trim();
+          if (sp && !/^\+?\d[\d\s-]{6,18}$/.test(sp)) { btn.disabled = false; return toast('Type the support phone as a number with country code, like +919876543210.', true); }
           var se = $('sEmail').value.trim();
           if (se && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(se)) { btn.disabled = false; return toast('The support email does not look right.', true); }
           await api('/api/admin/settings/business', { method: 'POST', body: { companyName: $('sCompany').value.trim(), supportPhone: $('sPhone').value.trim(), supportEmail: $('sEmail').value.trim(),
