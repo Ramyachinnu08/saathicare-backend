@@ -7,6 +7,7 @@ import { ApiError, wrap, notFound } from '../lib/errors.js';
 import { bookingOut, patientOut, hospitalOut } from '../lib/mappers.js';
 import { requireAuth, requireRole } from '../middleware/auth.js';
 import { BOOKING_SELECT, loadBooking } from './bookings.js';
+import { supportContacts } from './config.js';
 
 export const attendant = Router();
 attendant.use(requireAuth, requireRole('attendant', 'admin'));
@@ -120,7 +121,7 @@ attendant.get('/jobs/:id', wrap(async (req, res) => {
     family: fr[0] ? { name: fr[0].name, phone: fr[0].phone } : null,
     earning: Math.round(b.amount * share()),
     sharePercent: Math.round(share() * 100),
-    supportPhone: env.SUPPORT_PHONE ?? '+919999999999',
+    supportPhone: (await supportContacts()).phone,
   });
 }));
 

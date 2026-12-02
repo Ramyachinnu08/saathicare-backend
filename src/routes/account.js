@@ -31,7 +31,7 @@ account.post('/data/:key', wrap(async (req, res) => {
   if (req.user.role === 'family' && SERVER_ONLY_KEYS.includes(req.params.key)) {
     throw new ApiError(403, 'UPDATE_APP', 'Please update the SathiCare app to the latest version to use the wallet and membership.');
   }
-  if (!/^[\w.:-]{1,40}$/.test(req.params.key)) throw new ApiError(400, 'BAD_KEY', 'Invalid key');
+  if (!/^[\w.:-]{1,80}$/.test(req.params.key)) throw new ApiError(400, 'BAD_KEY', 'Invalid key');
   const value = req.body?.value ?? null;
   await q(
     `INSERT INTO user_data (user_id, key, value, updated_at) VALUES ($1,$2,$3,NOW())

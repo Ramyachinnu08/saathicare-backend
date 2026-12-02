@@ -314,3 +314,7 @@ CREATE INDEX IF NOT EXISTS idx_money_orders_user ON money_orders(user_id, create
 
 -- ===== Admin roles: super | operations | finance | support. Admins that already exist stay "super". =====
 ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_role VARCHAR(16) NOT NULL DEFAULT 'super';
+
+-- ===== Longer names in the per-user data store. The partner app saves each visit under "visit_<booking id>" (42 letters),
+--       which did not fit in 40, so arrival time, expenses and document notes of a visit were never saved. =====
+ALTER TABLE user_data ALTER COLUMN key TYPE VARCHAR(80);
