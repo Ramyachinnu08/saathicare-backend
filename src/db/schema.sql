@@ -290,3 +290,8 @@ ALTER TABLE bookings ADD COLUMN IF NOT EXISTS discount INT NOT NULL DEFAULT 0;
 ALTER TABLE bookings ADD COLUMN IF NOT EXISTS charges JSONB;
 ALTER TABLE bookings ADD COLUMN IF NOT EXISTS hospital_notes TEXT;
 CREATE INDEX IF NOT EXISTS idx_payments_order ON payments(booking_id, razorpay_order_id);
+
+-- ===== Patient extra details (the app already sends these) =====
+ALTER TABLE patients ADD COLUMN IF NOT EXISTS phone VARCHAR(16) NOT NULL DEFAULT '';
+ALTER TABLE patients ADD COLUMN IF NOT EXISTS notes TEXT NOT NULL DEFAULT '';
+ALTER TABLE patients ADD COLUMN IF NOT EXISTS language VARCHAR(30) NOT NULL DEFAULT 'Telugu';
